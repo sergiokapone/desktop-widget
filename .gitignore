@@ -1,0 +1,7 @@
+# Особисті й службові файли віджета: у репозиторій не потрапляють
+config.json
+events.txt
+last-weather.json
+widget.log
+events-cache-*.ics
+*.bak
