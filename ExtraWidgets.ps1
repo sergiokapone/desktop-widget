@@ -241,15 +241,31 @@ if (-not $script:adb) { $script:extraCards['phone'][1].Visibility = 'Collapsed' 
 $script:extraStart['phone'] = {
     $script:extraNext['phone'] = (Get-Date).AddMinutes([Math]::Max(1, [int]$cfg.phoneMinutes))
     Start-ExtraJob 'phone' {
-        param($adb)
-        $devs = @(& $adb devices 2>$null | Select-Object -Skip 1 | Where-Object { $_ -match '\sdevice$' } | ForEach-Object { ($_ -split '\s+')[0] })
+        param($adb, $ip, $cache)
+        function Get-Dev { @(& $adb devices 2>$null | Select-Object -Skip 1 | Where-Object { $_ -match '\sdevice$' } | ForEach-Object { ($_ -split '\s+')[0] }) }
+        $devs = Get-Dev
+        # бездротове налагодження: порт змінюється при кожному вмиканні - пробуємо запам'ятований, потім скануємо порти телефона
+        if (-not $devs.Count -and $ip) {
+            $port = $null
+            if (Test-Path $cache) { $port = (Get-Content $cache -ErrorAction SilentlyContinue | Select-Object -First 1) }
+            if ($port) { & $adb connect "${ip}:$port" 2>$null | Out-Null; $devs = Get-Dev }
+            if (-not $devs.Count) {
+                :scan for ($st = 1024; $st -lt 65536; $st += 2000) {
+                    $en = [Math]::Min($st + 1999, 65535); $cl = @(); $ts = @()
+                    foreach ($pt in $st..$en) { $c = [System.Net.Sockets.TcpClient]::new(); $cl += , @($pt, $c); $ts += $c.ConnectAsync($ip, $pt) }
+                    try { [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$ts, 500) } catch { }
+                    $found = @(); foreach ($e in $cl) { if ($e[1].Connected) { $found += $e[0] }; $e[1].Dispose() }
+                    foreach ($pt in $found) { & $adb connect "${ip}:$pt" 2>$null | Out-Null; $devs = Get-Dev; if ($devs.Count) { Set-Content $cache $pt -ErrorAction SilentlyContinue; break scan } }
+                }
+            }
+        }
         foreach ($s in $devs) { $o = (& $adb -s $s shell dumpsys battery 2>$null) -join "`n"; if ($o -match 'level:\s*\d+') { return $o } }
         'NODEV'
-    } @($script:adb)
+    } @($script:adb, [string]$cfg.phoneIp, (Join-Path $root 'last-phone-port.txt'))
 }
 $script:extraHandlers['phone'] = {
     param($t)
-    if ($t -notmatch 'level:\s*(\d+)') { $phPct.Text = '--'; $phTxt.Text = 'Не підключено'; $phFill.Width = 1; return }
+    if ($t -notmatch 'level:\s*(\d+)') { $phPct.Text = '--'; $phTxt.Text = 'Не підключено'; $phFill.Width = 1; if ([string]$cfg.phoneIp) { $script:extraNext['phone'] = (Get-Date).AddMinutes(5) }; return }
     $lv = [int]$Matches[1]
     $stc = $(if ($t -match 'status:\s*(\d+)') { [int]$Matches[1] } else { 0 })
     $plug = ($t -match '(AC|USB|Wireless) powered:\s*true')

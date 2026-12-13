@@ -34,7 +34,7 @@ $cfg = [ordered]@{
     calendars = @(); eventsDays = 7; eventsMax = 0; eventsMinutes = 15
     lightRegion = 'kyiv-region'; lightQueue = '5.1'; lightMinutes = 5; lightChannel = 'svitlobot_fot_svitlo'; lightChannelSeconds = 300
     alertRegion = 'м. Київ'; alertSeconds = 60; airMinutes = 30; rates = @('USD', 'EUR'); ratesMinutes = 60; pingHost = '1.1.1.1'
-    adbPath = ''; phoneName = ''; phoneMinutes = 2
+    adbPath = ''; phoneName = ''; phoneIp = ''; phoneMinutes = 2
     show = [ordered]@{ clock = $true; weather = $true; calendar = $true; date = $true; battery = $true; light = $true; gauges = $true; drives = $true }
 }
 if (Test-Path $cfgPath) {
@@ -256,6 +256,13 @@ foreach ($n in 'Stack', 'ClockCanvas', 'WxCard', 'WxGrid', 'WxMain', 'WxCol2', '
     'CalHead', 'CalGrid', 'CalCard', 'CalPrev', 'CalNext', 'DayName', 'DayNum', 'MonthYear', 'BatCard', 'BatInfo', 'BatBolt', 'EventList', 'EvSep', 'DrivesCard', 'DiskAct', 'DiskRead', 'DiskWrite', 'DiskCanvas', 'BatFill', 'BatPct', 'BatText', 'Gauges', 'Drives', 'ClockCard', 'DateCard', 'GaugesCard', 'LightCard', 'LightIcon', 'LightState', 'LightNext', 'LightRing', 'LightInfo', 'LightBig', 'RootPanel', 'Stack2') {
     Set-Variable -Name $n -Value $win.FindName($n) -Scope Script
 }
+# горизонтальний режим: два ряди - основні картки (праворуч у вертикальному режимі) зверху, додаткові (ліва колонка) знизу
+if ($isH) {
+    $RootPanel.Orientation = 'Vertical'; $RootPanel.Children.Clear()
+    $w2 = [WrapPanel]::new(); $w2.VerticalAlignment = 'Top'
+    [void]$RootPanel.Children.Add($Stack); [void]$RootPanel.Children.Add($w2)
+    Set-Variable -Name Stack2 -Value $w2 -Scope Script
+}
 . (Join-Path $root 'ExtraWidgets.ps1')
 $script:cardMap = [ordered]@{ clock = @('Годинник', $ClockCard); light = @('Наявність світла', $LightCard); weather = @('Погода', $WxCard); calendar = @('Календар', $CalCard); date = @('Дата й події', $DateCard)
     battery = @('Батарея', $BatCard); gauges = @('Процесор і RAM', $GaugesCard); drives = @('Диски', $DrivesCard) }
@@ -268,7 +275,6 @@ foreach ($k in $script:cardMap.Keys) { if (-not $script:order.Contains($k)) { [v
 # нові віджети: ліва колонка (у горизонтальному режимі - у загальному потоці)
 # колонка картки: config.json "side" (ключ -> left/right); без запису - додаткові картки ліворуч, решта праворуч
 function Get-CardCol([string]$k) {
-    if ($isH) { return 'c1' }
     $sd = $cfg['side']; $v = $(if ($sd) { [string]$sd.$k } else { '' })
     if ($v -eq 'left') { return 'c2' }
     if ($v -eq 'right') { return 'c1' }
@@ -287,7 +293,6 @@ function Get-WinWidth {
     $n * ([double]$cfg.width + 8)
 }
 Set-CardOrder
-if ($isH -and [int]$cfg.columns -le 0) { $cols = $Stack.Children.Count + 2 }
 $Stack.Width = $cols * ([double]$cfg.width + 8)   # у горизонтальній панелі WrapPanel інакше отримав би нескінченну ширину
 $win.Width = Get-WinWidth
 # у горизонтальному режимі картки рівні за висотою: вміст вузьких центруємо
@@ -295,13 +300,19 @@ $ClockCanvas.VerticalAlignment = 'Center'; $BatCard.Child.VerticalAlignment = 'C
 if ($isH) {
     # широкі картки: погода (поточна + прогноз збоку) і диски (у дві колонки)
     $wide = 2 * [double]$cfg.width + 8
-    $WxCard.Width = $wide; $DrivesCard.Width = $wide
+    $WxCard.Width = $wide
     $WxCol2.Width = [GridLength]::new(1, 'Star'); [Grid]::SetRow($WxFc, 0); [Grid]::SetColumn($WxFc, 1)
     $WxFc.Margin = '10,0,0,0'; $WxHSep.Visibility = 'Collapsed'; $WxVSep.Visibility = 'Visible'
     $WxMain.Margin = '0,0,10,0'
-    $Drives.Columns = 2
     $ClockCanvas.LayoutTransform = [ScaleTransform]::new(1.12, 1.12)
     $DayNum.FontSize = 38; $DayNum.Margin = '0,0,0,0'
+    # ширина ряду = більший з двох рядів у «одиницях» картки (широкі - по дві); решта переноситься
+    if ([int]$cfg.columns -le 0) {
+        $uMax = 1
+        foreach ($pn in $Stack, $Stack2) { $u = 0; foreach ($c in $pn.Children) { if ($c.Visibility -eq 'Visible') { $u += $(if ($c.Width -gt [double]$cfg.width + 1) { 2 } else { 1 }) } }; if ($u -gt $uMax) { $uMax = $u } }
+        $cols = $uMax
+    }
+    $Stack.Width = $cols * ([double]$cfg.width + 8); $Stack2.Width = $Stack.Width; $win.Width = Get-WinWidth
 }
 
 # ---------- годинник ----------
@@ -1312,9 +1323,9 @@ foreach ($k in $script:cardMap.Keys) {
             })
         [void]$oi.DropDownItems.Add($di)
     }
-    if (-not $isH) {
+    if ($true) {
         [void]$oi.DropDownItems.Add([System.Windows.Forms.ToolStripSeparator]::new())
-        foreach ($sd in @(@('left', [string][char]0x25C0 + ' У ліву колонку'), @('right', [string][char]0x25B6 + ' У праву колонку'))) {
+        foreach ($sd in $(if ($isH) { @(@('right', [string][char]0x25B2 + ' У верхній ряд'), @('left', [string][char]0x25BC + ' У нижній ряд')) } else { @(@('left', [string][char]0x25C0 + ' У ліву колонку'), @('right', [string][char]0x25B6 + ' У праву колонку')) })) {
             $si2 = [System.Windows.Forms.ToolStripMenuItem]::new($sd[1]); $si2.Tag = "$k|$($sd[0])"
             $si2.Checked = ((Get-CardCol $k) -eq $(if ($sd[0] -eq 'left') { 'c2' } else { 'c1' }))
             $si2.add_Click({ param($s, $e)

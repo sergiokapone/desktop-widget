@@ -58,5 +58,6 @@
   "pingHost": "1.1.1.1",
   "adbPath": "",
   "phoneName": "",
-  "phoneMinutes": 2
+  "phoneMinutes": 2,
+  "phoneIp": ""
 }
