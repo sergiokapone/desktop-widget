@@ -208,8 +208,9 @@ $xaml = @'
     <Grid Width="120" Height="120" HorizontalAlignment="Center">
      <Canvas x:Name="LightRing" Width="120" Height="120"/>
      <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,-2,0,0">
-      <TextBlock x:Name="LightIcon" Text="&#x1F4A1;" FontFamily="Segoe UI Emoji" FontSize="24" Foreground="#8A97A6" HorizontalAlignment="Center"/>
-      <TextBlock x:Name="LightState" FontSize="12" FontWeight="SemiBold" Text="Світло…" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="82" HorizontalAlignment="Center"/>
+      <TextBlock x:Name="LightIcon" Text="&#x1F4A1;" FontFamily="Segoe UI Emoji" FontSize="24" Foreground="#8A97A6" HorizontalAlignment="Center" Visibility="Collapsed"/>
+      <TextBlock x:Name="LightState" FontSize="11.5" FontWeight="SemiBold" Text="Світло…" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="70" HorizontalAlignment="Center"/>
+      <TextBlock x:Name="LightBig" FontSize="19" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="72" HorizontalAlignment="Center" Margin="0,1,0,0"/>
       <TextBlock x:Name="LightNext" FontSize="10" Opacity=".85" TextAlignment="Center" HorizontalAlignment="Center"/>
      </StackPanel>
     </Grid>
@@ -237,7 +238,7 @@ $cols = if ($isH) { if ([int]$cfg.columns -gt 0) { [int]$cfg.columns } else { $S
 foreach ($c in $Stack.Children) { $c.Width = [double]$cfg.width; $c.Margin = [Thickness]::new(0, 0, 8, 6) }
 $win.Width = $cols * ([double]$cfg.width + 8)
 foreach ($n in 'Stack', 'ClockCanvas', 'WxCard', 'WxGrid', 'WxMain', 'WxCol2', 'WxVSep', 'WxFc', 'WxHSep', 'WxRise', 'WxSet', 'WxIcon', 'WxTemp', 'WxRange', 'WxCity', 'WxDesc', 'WxDetails', 'WxForecast',
-    'CalHead', 'CalGrid', 'CalCard', 'CalPrev', 'CalNext', 'DayName', 'DayNum', 'MonthYear', 'BatCard', 'BatInfo', 'BatBolt', 'EventList', 'EvSep', 'DrivesCard', 'DiskAct', 'DiskRead', 'DiskWrite', 'DiskCanvas', 'BatFill', 'BatPct', 'BatText', 'Gauges', 'Drives', 'ClockCard', 'DateCard', 'GaugesCard', 'LightCard', 'LightIcon', 'LightState', 'LightNext', 'LightRing', 'LightInfo') {
+    'CalHead', 'CalGrid', 'CalCard', 'CalPrev', 'CalNext', 'DayName', 'DayNum', 'MonthYear', 'BatCard', 'BatInfo', 'BatBolt', 'EventList', 'EvSep', 'DrivesCard', 'DiskAct', 'DiskRead', 'DiskWrite', 'DiskCanvas', 'BatFill', 'BatPct', 'BatText', 'Gauges', 'Drives', 'ClockCard', 'DateCard', 'GaugesCard', 'LightCard', 'LightIcon', 'LightState', 'LightNext', 'LightRing', 'LightInfo', 'LightBig') {
     Set-Variable -Name $n -Value $win.FindName($n) -Scope Script
 }
 $script:cardMap = [ordered]@{ clock = @('Годинник', $ClockCard); light = @('Наявність світла', $LightCard); weather = @('Погода', $WxCard); calendar = @('Календар', $CalCard); date = @('Дата й події', $DateCard)
@@ -824,6 +825,12 @@ for ($i = 0; $i -lt 48; $i++) {
     foreach ($pt in @(@(57, $a1), @(57, $a2), @(47, $a2), @(47, $a1))) { $pg.Points.Add([Point]::new(60 + $pt[0] * [Math]::Sin($pt[1]), 60 - $pt[0] * [Math]::Cos($pt[1]))) }
     $pg.Fill = Br '#3A4654'; $LightRing.Children.Add($pg) | Out-Null; $script:lightSegs += $pg
 }
+foreach ($hh in 0, 6, 12, 18) {
+    $lb = [TextBlock]::new(); $lb.Text = "$hh"; $lb.FontSize = 8.5; $lb.Opacity = 0.75; $lb.Width = 16; $lb.TextAlignment = 'Center'
+    $la = $hh / 24 * 2 * [Math]::PI
+    [Canvas]::SetLeft($lb, 60 + 40 * [Math]::Sin($la) - 8); [Canvas]::SetTop($lb, 60 - 40 * [Math]::Cos($la) - 7)
+    $LightRing.Children.Add($lb) | Out-Null
+}
 $LightDot = [Ellipse]::new(); $LightDot.Width = 7; $LightDot.Height = 7; $LightDot.Fill = Br '#FFFFFF'; $LightDot.Stroke = Br '#1B2733'; $LightDot.StrokeThickness = 1
 $LightRing.Children.Add($LightDot) | Out-Null
 $lightColor = @{ on = '#47C97A'; off = '#FF5A4D'; mb = '#FFB547'; na = '#3A4654' }
@@ -855,14 +862,7 @@ function Read-LightChannel([string]$html) {
     }
     if ($last) { $script:lightReal = $last }
 }
-function Set-LightReal {
-    $r = $script:lightReal; if (-not $r) { return }
-    $c = $lightColor[$r.state]
-    $LightState.Text = $(if ($r.state -eq 'on') { 'Світло є' } else { 'Світла немає' })
-    $LightState.Foreground = Br $c; $LightIcon.Foreground = Br $c
-    $LightNext.Text = "з $($r.since)"
-    $LightInfo.Text = ($LightInfo.Text -replace '^Графік[^·]*·\s*', '') + ' · стан із каналу'
-}
+$script:regionNames = @{ 'kyiv-region' = 'Київщина'; 'kyiv' = 'Київ'; 'dnipro' = 'Дніпро'; 'odesa' = 'Одеса' }
 function Update-Light {
     if (-not (Test-Show 'light')) { return }
     $now = Get-Date; $d0 = $now.Date
@@ -870,31 +870,54 @@ function Update-Light {
     [Canvas]::SetLeft($LightDot, 60 + 52 * [Math]::Sin($ang) - 3.5); [Canvas]::SetTop($LightDot, 60 - 52 * [Math]::Cos($ang) - 3.5)
     $today = Get-LightSlots ([DateTimeOffset]::new($d0).ToUnixTimeSeconds())
     $ps = [System.Windows.Forms.SystemInformation]::PowerStatus
-    $real = if (-not ($ps.BatteryChargeStatus -band [System.Windows.Forms.BatteryChargeStatus]::NoSystemBattery) -and $ps.PowerLineStatus -eq 'Offline') { ' · ПК на батареї' } else { '' }
+    $batNote = if (-not ($ps.BatteryChargeStatus -band [System.Windows.Forms.BatteryChargeStatus]::NoSystemBattery) -and $ps.PowerLineStatus -eq 'Offline') { ' · ПК на батареї' } else { '' }
+    $rn = $script:regionNames[[string]$cfg.lightRegion]; if (-not $rn) { $rn = [string]$cfg.lightRegion }
+    $who = "$($cfg.lightQueue) · $rn"
+    $real = $script:lightReal
+    $stText = @{ on = 'Світло є'; off = 'Світла немає'; mb = 'Можливе відключення' }
     if (-not $today) {
-        $LightState.Text = 'Немає даних'; $LightState.Foreground = Br '#8A97A6'; $LightIcon.Foreground = Br '#8A97A6'
-        $LightNext.Text = ''; $LightInfo.Text = $(if ($script:lightData) { "Для черги $($cfg.lightQueue) на сьогодні графіка немає" } else { 'Графік ще не завантажено' })
-        foreach ($sg in $script:lightSegs) { $sg.Fill = Br $lightColor.na }
-        Set-LightReal; return
+        foreach ($sg in $script:lightSegs) { $sg.Fill = Br $lightColor.na; $sg.Opacity = 1 }
+        if ($real) {
+            $c = $lightColor[$real.state]; $LightState.Text = $stText[$real.state]; $LightState.Foreground = Br $c
+            $LightBig.Text = "з $($real.since)"; $LightBig.Foreground = Br '#F2F5F8'; $LightNext.Text = ''
+            $LightInfo.Text = "$who · стан із каналу$batNote"
+        }
+        else {
+            $LightState.Text = 'Немає даних'; $LightState.Foreground = Br '#8A97A6'; $LightBig.Text = ''; $LightNext.Text = ''
+            $LightInfo.Text = $(if ($script:lightData) { "Для черги $($cfg.lightQueue) на сьогодні графіка немає" } else { 'Графік ще не завантажено' })
+        }
+        return
     }
     $tom = Get-LightSlots ([DateTimeOffset]::new($d0.AddDays(1)).ToUnixTimeSeconds())
     $all = if ($tom) { @($today) + @($tom) } else { @($today) }
     $idx = [int][Math]::Floor($now.TimeOfDay.TotalMinutes / 30); $cur = $today[$idx]
-    $j = $idx + 1; while ($j -lt $all.Count -and $all[$j] -eq $cur) { $j++ }
-    $col = $lightColor[$cur]
-    $LightState.Text = switch ($cur) { 'on' { 'Світло є' } 'off' { 'Світла немає' } 'mb' { 'Можливе відключення' } default { 'Немає даних' } }
-    $LightState.Foreground = Br $col; $LightIcon.Foreground = Br $col
-    if ($j -lt $all.Count) {
-        $at = $d0.AddMinutes(30 * $j); $sp = Format-Span (($at - $now).TotalMinutes); if (-not $sp) { $sp = 'менше хвилини' }
-        $what = if ($cur -eq 'off') { 'Ввімкнення' } elseif ($cur -eq 'mb') { 'Зміна' } else { 'Вимкнення' }
-        $LightNext.Text = "до $($at.ToString('HH:mm'))"
-        $LightInfo.Text = "$what через $sp · черга $($cfg.lightQueue)$real"
+    $es = if ($real) { $real.state } else { $cur }
+    $big = ''; $small = ''; $endI = -1
+    if ($es -eq 'on') {
+        # до початку найближчого відключення (якщо зараз за графіком відключення, то наступного блоку)
+        for ($i = $idx + 1; $i -lt $all.Count; $i++) { if ($all[$i] -eq 'off' -and $all[$i - 1] -ne 'off') { $endI = $i; break } }
+        if ($endI -lt 0) { $big = 'без відключень'; $small = 'до кінця доби' }
     }
-    else { $LightNext.Text = 'до кінця доби'; $LightInfo.Text = "Без змін · черга $($cfg.lightQueue)$real" }
+    elseif ($es -eq 'off') {
+        if ($real -and $cur -eq 'on') { $big = 'позапланово'; $small = 'за графіком світло є' }
+        else {
+            for ($i = $idx + 1; $i -lt $all.Count; $i++) { if ($all[$i] -eq 'on') { $endI = $i; break } }
+            if ($endI -lt 0) { $big = 'до кінця доби'; $small = 'далі за графіком' }
+        }
+    }
+    else { for ($i = $idx + 1; $i -lt $all.Count; $i++) { if ($all[$i] -ne 'mb') { $endI = $i; break } } }
+    if ($endI -ge 0) {
+        $at = $d0.AddMinutes(30 * $endI); $mins = ($at - $now).TotalMinutes
+        $sp = Format-Span $mins; if (-not $sp) { $sp = $(if ($mins -lt 1) { 'менше хвилини' } else { '' }) }
+        $big = "до $($at.ToString('HH:mm'))"
+        $small = $(if ($sp) { "ще $sp" } else { '' }); if ($endI -ge 48) { $small = ("завтра " + $small).Trim() }
+    }
+    $c = $lightColor[$es]
+    $LightState.Text = $stText[$es]; $LightState.Foreground = Br $c
+    $LightBig.Text = $big; $LightBig.Foreground = Br '#F2F5F8'; $LightNext.Text = $small
+    $LightInfo.Text = "$who" + $(if ($real) { ' · стан із каналу' } else { ' · за графіком' }) + $batNote
     for ($i = 0; $i -lt 48; $i++) { $sg = $script:lightSegs[$i]; $sg.Fill = Br $lightColor[$today[$i]]; $sg.Opacity = $(if ($i -lt $idx) { 0.4 } else { 1 }) }
-    Set-LightReal
-}
-function Start-LightChannelFetch {
+}function Start-LightChannelFetch {
     $script:lightChAt = (Get-Date).AddSeconds([Math]::Max(20, [int]$cfg.lightChannelSeconds))
     if (-not [string]$cfg.lightChannel -or $script:lightChJob) { return }
     $script:lightChJob = Start-ThreadJob -ArgumentList ("https://t.me/s/" + [string]$cfg.lightChannel) -ScriptBlock { param($u) $r = Invoke-WebRequest $u -TimeoutSec 20 -UseBasicParsing; if ($r.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($r.Content) } else { [string]$r.Content } }
