@@ -22,5 +22,19 @@
   "calendars": [],
   "eventsDays": 7,
   "eventsMax": 0,
-  "eventsMinutes": 15
+  "eventsMinutes": 15,
+  "lightRegion": "kyiv-region",
+  "lightQueue": "5.1",
+  "lightMinutes": 15,
+  "lightChannel": "svitlobot_fot_svitlo",
+  "show": {
+    "clock": true,
+    "light": true,
+    "weather": true,
+    "calendar": true,
+    "date": true,
+    "battery": true,
+    "gauges": true,
+    "drives": true
+  }
 }

@@ -28,6 +28,8 @@ $cfg = [ordered]@{
     batWarn = 50; batLow = 20
     diskLeds = 'all'; ledMaxHz = 3; drivesShow = 'all'
     calendars = @(); eventsDays = 7; eventsMax = 0; eventsMinutes = 15
+    lightRegion = 'kyiv-region'; lightQueue = '5.1'; lightMinutes = 15; lightChannel = 'svitlobot_fot_svitlo'
+    show = [ordered]@{ clock = $true; weather = $true; calendar = $true; date = $true; battery = $true; light = $true; gauges = $true; drives = $true }
 }
 if (Test-Path $cfgPath) {
     $u = Get-Content $cfgPath -Raw -Encoding utf8 | ConvertFrom-Json
@@ -35,6 +37,8 @@ if (Test-Path $cfgPath) {
 }
 else { $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8 }
 
+# які віджети показувати (відсутній ключ = показувати)
+function Test-Show([string]$n) { $s = $cfg['show']; if ($null -eq $s) { return $true }; $v = $s.$n; if ($null -eq $v) { $true } else { [bool]$v } }
 function Save-Cfg { $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8; $script:cfgStamp = (Get-Item $cfgPath).LastWriteTimeUtc }
 $script:cfgStamp = (Get-Item $cfgPath).LastWriteTimeUtc
 # змінили "city" у config.json -> знаходимо координати (Open-Meteo geocoding, надсилається лише назва міста)
@@ -113,7 +117,7 @@ $xaml = @'
   </Style>
  </Window.Resources>
  <WrapPanel x:Name="Stack">
-  <Border Style="{StaticResource Card}" Padding="0,6">
+  <Border Style="{StaticResource Card}" Padding="0,6" x:Name="ClockCard">
    <Canvas x:Name="ClockCanvas" Width="120" Height="120" HorizontalAlignment="Center"/>
   </Border>
 
@@ -161,7 +165,7 @@ $xaml = @'
    </StackPanel>
   </Border>
 
-  <Grid Margin="0,0,0,8">
+  <Grid Margin="0,0,0,8" x:Name="DateCard">
    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
    <Border Background="#F4F7FA" CornerRadius="10,10,0,0" Padding="0,4">
     <TextBlock x:Name="DayName" Foreground="#C0392B" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center"/>
@@ -199,7 +203,21 @@ $xaml = @'
    </Grid>
   </Border>
 
-  <Border Style="{StaticResource Card}" Padding="2,6,2,4">
+  <Border Style="{StaticResource Card}" Padding="0,6,0,4" x:Name="LightCard">
+   <StackPanel>
+    <Grid Width="120" Height="120" HorizontalAlignment="Center">
+     <Canvas x:Name="LightRing" Width="120" Height="120"/>
+     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,-2,0,0">
+      <TextBlock x:Name="LightIcon" Text="&#x1F4A1;" FontFamily="Segoe UI Emoji" FontSize="24" Foreground="#8A97A6" HorizontalAlignment="Center"/>
+      <TextBlock x:Name="LightState" FontSize="12" FontWeight="SemiBold" Text="Світло…" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="82" HorizontalAlignment="Center"/>
+      <TextBlock x:Name="LightNext" FontSize="10" Opacity=".85" TextAlignment="Center" HorizontalAlignment="Center"/>
+     </StackPanel>
+    </Grid>
+    <TextBlock x:Name="LightInfo" FontSize="9.5" Opacity=".7" Margin="6,2,6,0" TextAlignment="Center" TextWrapping="Wrap"/>
+   </StackPanel>
+  </Border>
+
+  <Border Style="{StaticResource Card}" Padding="2,6,2,4" x:Name="GaugesCard">
    <UniformGrid x:Name="Gauges" Columns="2"/>
   </Border>
 
@@ -216,12 +234,21 @@ $isH = ([string]$cfg.layout -like 'h*')
 $win.Opacity = [double]$cfg.opacity
 $Stack = $win.FindName('Stack')
 $cols = if ($isH) { if ([int]$cfg.columns -gt 0) { [int]$cfg.columns } else { $Stack.Children.Count + 2 } } else { 1 }
-foreach ($c in $Stack.Children) { $c.Width = [double]$cfg.width; $c.Margin = [Thickness]::new(0, 0, 8, 8) }
+foreach ($c in $Stack.Children) { $c.Width = [double]$cfg.width; $c.Margin = [Thickness]::new(0, 0, 8, 6) }
 $win.Width = $cols * ([double]$cfg.width + 8)
 foreach ($n in 'Stack', 'ClockCanvas', 'WxCard', 'WxGrid', 'WxMain', 'WxCol2', 'WxVSep', 'WxFc', 'WxHSep', 'WxRise', 'WxSet', 'WxIcon', 'WxTemp', 'WxRange', 'WxCity', 'WxDesc', 'WxDetails', 'WxForecast',
-    'CalHead', 'CalGrid', 'CalCard', 'CalPrev', 'CalNext', 'DayName', 'DayNum', 'MonthYear', 'BatCard', 'BatInfo', 'BatBolt', 'EventList', 'EvSep', 'DrivesCard', 'DiskAct', 'DiskRead', 'DiskWrite', 'DiskCanvas', 'BatFill', 'BatPct', 'BatText', 'Gauges', 'Drives') {
+    'CalHead', 'CalGrid', 'CalCard', 'CalPrev', 'CalNext', 'DayName', 'DayNum', 'MonthYear', 'BatCard', 'BatInfo', 'BatBolt', 'EventList', 'EvSep', 'DrivesCard', 'DiskAct', 'DiskRead', 'DiskWrite', 'DiskCanvas', 'BatFill', 'BatPct', 'BatText', 'Gauges', 'Drives', 'ClockCard', 'DateCard', 'GaugesCard', 'LightCard', 'LightIcon', 'LightState', 'LightNext', 'LightRing', 'LightInfo') {
     Set-Variable -Name $n -Value $win.FindName($n) -Scope Script
 }
+$script:cardMap = [ordered]@{ clock = @('Годинник', $ClockCard); light = @('Наявність світла', $LightCard); weather = @('Погода', $WxCard); calendar = @('Календар', $CalCard); date = @('Дата й події', $DateCard)
+    battery = @('Батарея', $BatCard); gauges = @('Процесор і RAM', $GaugesCard); drives = @('Диски', $DrivesCard) }
+foreach ($k in $script:cardMap.Keys) { if (-not (Test-Show $k)) { $script:cardMap[$k][1].Visibility = 'Collapsed' } }
+# порядок карток: config.json "order" (список ключів), решта - за замовчуванням у кінці
+$script:order = [System.Collections.ArrayList]::new()
+foreach ($k in @($cfg['order'])) { if ($k -and $script:cardMap.Contains([string]$k) -and -not $script:order.Contains([string]$k)) { [void]$script:order.Add([string]$k) } }
+foreach ($k in $script:cardMap.Keys) { if (-not $script:order.Contains($k)) { [void]$script:order.Add($k) } }
+function Set-CardOrder { foreach ($k in $script:order) { $c = $script:cardMap[$k][1]; $Stack.Children.Remove($c); [void]$Stack.Children.Add($c) } }
+Set-CardOrder
 # у горизонтальному режимі картки рівні за висотою: вміст вузьких центруємо
 $ClockCanvas.VerticalAlignment = 'Center'; $BatCard.Child.VerticalAlignment = 'Center'; $Gauges.VerticalAlignment = 'Center'; $DayNum.Parent.VerticalAlignment = 'Center'
 if ($isH) {
@@ -423,7 +450,7 @@ function Update-Stats {
 }
 
 $script:batStaticAt = [datetime]::MinValue; $script:batFull = 0; $script:batWmiOk = $true
-function Format-Span([double]$mins) { if ($mins -lt 1 -or $mins -gt 6000) { return $null }; '{0} год {1:00} хв' -f [int][Math]::Floor($mins / 60), [int]($mins % 60) }
+function Format-Span([double]$mins) { if ($mins -lt 1 -or $mins -gt 6000) { return $null }; $m = [int][Math]::Round($mins); '{0} год {1:00} хв' -f [int][Math]::Floor($m / 60), ($m % 60) }
 function Get-BatteryInfoText {
     if (-not $script:batWmiOk) { return $null }
     try {
@@ -447,9 +474,10 @@ function Get-BatteryInfoText {
     $lines -join "`n"
 }
 function Update-Battery {
+    if (-not (Test-Show 'battery')) { return }
     $ps = [System.Windows.Forms.SystemInformation]::PowerStatus
     if ($ps.BatteryChargeStatus -band [System.Windows.Forms.BatteryChargeStatus]::NoSystemBattery) { $BatCard.Visibility = 'Collapsed'; return }
-    $BatCard.Visibility = 'Visible'
+    if (Test-Show 'battery') { $BatCard.Visibility = 'Visible' } else { return }
     $p = [Math]::Round($ps.BatteryLifePercent * 100)
     $BatPct.Text = "$p%"
     $BatFill.Width = [Math]::Max(1, 31 * [Math]::Min(1.0, $ps.BatteryLifePercent))   # 31 = внутрішня ширина значка (40 - поля 3 і 6)
@@ -786,6 +814,118 @@ function Set-DiskLeds {
     Update-Drives
 }
 if ((Get-LedMode) -ne 'off') { $ledTimer.Start() }
+# ---------- наявність світла: кружок-циферблат на 24 год (графік Baskerville42/outage-data-ua) ----------
+$lightCache = Join-Path $root 'last-light.json'; $lightRealCache = Join-Path $root 'last-light-real.json'
+$script:lightData = $null; $script:lightJob = $null; $script:lightFetchAt = Get-Date
+$script:lightSegs = @()
+for ($i = 0; $i -lt 48; $i++) {
+    $a1 = ($i * 7.5 + 0.6) * [Math]::PI / 180; $a2 = (($i + 1) * 7.5 - 0.6) * [Math]::PI / 180
+    $pg = [Polygon]::new()
+    foreach ($pt in @(@(57, $a1), @(57, $a2), @(47, $a2), @(47, $a1))) { $pg.Points.Add([Point]::new(60 + $pt[0] * [Math]::Sin($pt[1]), 60 - $pt[0] * [Math]::Cos($pt[1]))) }
+    $pg.Fill = Br '#3A4654'; $LightRing.Children.Add($pg) | Out-Null; $script:lightSegs += $pg
+}
+$LightDot = [Ellipse]::new(); $LightDot.Width = 7; $LightDot.Height = 7; $LightDot.Fill = Br '#FFFFFF'; $LightDot.Stroke = Br '#1B2733'; $LightDot.StrokeThickness = 1
+$LightRing.Children.Add($LightDot) | Out-Null
+$lightColor = @{ on = '#47C97A'; off = '#FF5A4D'; mb = '#FFB547'; na = '#3A4654' }
+function Read-LightText([string]$txt) {
+    try { $script:lightData = ($txt | ConvertFrom-Json).fact.data } catch { Log "light parse: $($_.Exception.Message)"; return $false }
+    $true
+}
+function Get-LightSlots([long]$dayStart) {
+    if (-not $script:lightData) { return $null }
+    $dp = $script:lightData.PSObject.Properties[[string]$dayStart]; if (-not $dp) { return $null }
+    $qp = $dp.Value.PSObject.Properties["GPV$($cfg.lightQueue)"]; if (-not $qp) { return $null }
+    $res = [string[]]::new(48)
+    for ($h = 1; $h -le 24; $h++) {
+        $hp = $qp.Value.PSObject.Properties["$h"]; $v = if ($hp) { [string]$hp.Value } else { '' }
+        $pair = switch ($v) { 'yes' { 'on', 'on' } 'no' { 'off', 'off' } 'maybe' { 'mb', 'mb' } 'first' { 'off', 'on' } 'second' { 'on', 'off' } 'mfirst' { 'mb', 'on' } 'msecond' { 'on', 'mb' } default { 'na', 'na' } }
+        $res[2 * ($h - 1)] = $pair[0]; $res[2 * ($h - 1) + 1] = $pair[1]
+    }
+    , $res
+}
+$script:lightReal = $null; $script:lightChJob = $null
+# фактичний стан: останнє "світло зникло/з'явилося" у публічному Telegram-каналі (t.me/s/<канал>, токен не потрібен)
+function Read-LightChannel([string]$html) {
+    $last = $null
+    foreach ($m in [regex]::Matches($html, '(?s)<div class="tgme_widget_message_text[^>]*>(.*?)</div>')) {
+        $tx = [System.Net.WebUtility]::HtmlDecode(([regex]::Replace($m.Groups[1].Value, '<[^>]+>', ' ') -replace '\s+', ' ').Trim())
+        # формати каналів: "🔴 08:11 Світло зникло / 🟢 01:30 Світло з'явилося" і "⚡️ 2026.12.13 08:12:02 🪫 Світло вимкнулось / 🔋 Увімкнулось світло"
+        $st = if ($tx -match '(?i)світло\s+(зникло|вимкнулось|відключилось)|^\s*\uD83D\uDD34') { 'off' } elseif ($tx -match '(?i)увімкнулось\s+світло|світло\s+(з.явилося|увімкнулось|повернулось)|^\s*\uD83D\uDFE2') { 'on' } else { $null }
+        if ($st -and $tx -match '(\d{1,2}:\d{2})') { $last = @{ state = $st; since = $Matches[1] } }
+    }
+    if ($last) { $script:lightReal = $last }
+}
+function Set-LightReal {
+    $r = $script:lightReal; if (-not $r) { return }
+    $c = $lightColor[$r.state]
+    $LightState.Text = $(if ($r.state -eq 'on') { 'Світло є' } else { 'Світла немає' })
+    $LightState.Foreground = Br $c; $LightIcon.Foreground = Br $c
+    $LightNext.Text = "з $($r.since)"
+    $LightInfo.Text = ($LightInfo.Text -replace '^Графік[^·]*·\s*', '') + ' · стан із каналу'
+}
+function Update-Light {
+    if (-not (Test-Show 'light')) { return }
+    $now = Get-Date; $d0 = $now.Date
+    $ang = $now.TimeOfDay.TotalMinutes / 1440 * 2 * [Math]::PI
+    [Canvas]::SetLeft($LightDot, 60 + 52 * [Math]::Sin($ang) - 3.5); [Canvas]::SetTop($LightDot, 60 - 52 * [Math]::Cos($ang) - 3.5)
+    $today = Get-LightSlots ([DateTimeOffset]::new($d0).ToUnixTimeSeconds())
+    $ps = [System.Windows.Forms.SystemInformation]::PowerStatus
+    $real = if (-not ($ps.BatteryChargeStatus -band [System.Windows.Forms.BatteryChargeStatus]::NoSystemBattery) -and $ps.PowerLineStatus -eq 'Offline') { ' · ПК на батареї' } else { '' }
+    if (-not $today) {
+        $LightState.Text = 'Немає даних'; $LightState.Foreground = Br '#8A97A6'; $LightIcon.Foreground = Br '#8A97A6'
+        $LightNext.Text = ''; $LightInfo.Text = $(if ($script:lightData) { "Для черги $($cfg.lightQueue) на сьогодні графіка немає" } else { 'Графік ще не завантажено' })
+        foreach ($sg in $script:lightSegs) { $sg.Fill = Br $lightColor.na }
+        Set-LightReal; return
+    }
+    $tom = Get-LightSlots ([DateTimeOffset]::new($d0.AddDays(1)).ToUnixTimeSeconds())
+    $all = if ($tom) { @($today) + @($tom) } else { @($today) }
+    $idx = [int][Math]::Floor($now.TimeOfDay.TotalMinutes / 30); $cur = $today[$idx]
+    $j = $idx + 1; while ($j -lt $all.Count -and $all[$j] -eq $cur) { $j++ }
+    $col = $lightColor[$cur]
+    $LightState.Text = switch ($cur) { 'on' { 'Світло є' } 'off' { 'Світла немає' } 'mb' { 'Можливе відключення' } default { 'Немає даних' } }
+    $LightState.Foreground = Br $col; $LightIcon.Foreground = Br $col
+    if ($j -lt $all.Count) {
+        $at = $d0.AddMinutes(30 * $j); $sp = Format-Span (($at - $now).TotalMinutes); if (-not $sp) { $sp = 'менше хвилини' }
+        $what = if ($cur -eq 'off') { 'Ввімкнення' } elseif ($cur -eq 'mb') { 'Зміна' } else { 'Вимкнення' }
+        $LightNext.Text = "до $($at.ToString('HH:mm'))"
+        $LightInfo.Text = "$what через $sp · черга $($cfg.lightQueue)$real"
+    }
+    else { $LightNext.Text = 'до кінця доби'; $LightInfo.Text = "Без змін · черга $($cfg.lightQueue)$real" }
+    for ($i = 0; $i -lt 48; $i++) { $sg = $script:lightSegs[$i]; $sg.Fill = Br $lightColor[$today[$i]]; $sg.Opacity = $(if ($i -lt $idx) { 0.4 } else { 1 }) }
+    Set-LightReal
+}
+function Start-LightFetch {
+    if ($script:lightJob) { return }
+    $script:lightFetchAt = (Get-Date).AddMinutes([Math]::Max(5, [int]$cfg.lightMinutes))
+    $url = "https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/$($cfg.lightRegion).json"
+    if ([string]$cfg.lightChannel -and -not $script:lightChJob) {
+        $script:lightChJob = Start-ThreadJob -ArgumentList ("https://t.me/s/" + [string]$cfg.lightChannel) -ScriptBlock { param($u) $r = Invoke-WebRequest $u -TimeoutSec 20 -UseBasicParsing; if ($r.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($r.Content) } else { [string]$r.Content } }
+    }
+    $script:lightJob = Start-ThreadJob -ArgumentList $url -ScriptBlock { param($u) $r = Invoke-WebRequest $u -TimeoutSec 20 -UseBasicParsing; if ($r.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($r.Content) } else { [string]$r.Content } }
+}
+function Receive-LightChannel {
+    $jb = $script:lightChJob; if (-not $jb -or $jb.State -eq 'Running') { return }
+    $script:lightChJob = $null
+    try {
+        if ($jb.State -eq 'Completed') { $h = (Receive-Job $jb) -join ''; Read-LightChannel $h; if ($script:lightReal) { ($script:lightReal | ConvertTo-Json -Compress) | Set-Content $lightRealCache -Encoding utf8 }; Update-Light }
+        else { Log "light channel: $($jb.State)" }
+    }
+    finally { Remove-Job $jb -Force -ErrorAction SilentlyContinue }
+}
+function Receive-LightFetch {
+    $jb = $script:lightJob; if (-not $jb -or $jb.State -eq 'Running') { return }
+    $script:lightJob = $null
+    try {
+        if ($jb.State -eq 'Completed') {
+            $txt = (Receive-Job $jb) -join ''
+            if ((Read-LightText $txt)) { Set-Content $lightCache $txt -Encoding utf8; Update-Light }
+        }
+        else { Log "light fetch: $($jb.State)"; $script:lightFetchAt = (Get-Date).AddMinutes(2) }
+    }
+    finally { Remove-Job $jb -Force -ErrorAction SilentlyContinue }
+}
+if ((Test-Show 'light') -and (Test-Path $lightRealCache)) { try { $rr = Get-Content $lightRealCache -Raw -Encoding utf8 | ConvertFrom-Json; $script:lightReal = @{ state = $rr.state; since = $rr.since } } catch {} }
+if ((Test-Show 'light') -and (Test-Path $lightCache)) { if (Read-LightText (Get-Content $lightCache -Raw -Encoding utf8)) { Update-Light } }
 # ---------- таймер ----------
 $script:tick = 0
 $script:wxNext = Get-Date
@@ -804,16 +944,17 @@ $timer.Add_Tick({
             elseif ($script:tick % 60 -eq 0) { Update-Events }
             if ($now.Date -ne $script:calDay) { $script:calOffset = 0; Update-Calendar }
             elseif ($script:calOffset -ne 0 -and ($now - $script:calTouched).TotalSeconds -gt 45) { $script:calOffset = 0; Update-Calendar }
-            if ($script:tick % 2 -eq 0) { Update-Stats }
+            if ($script:tick % 2 -eq 0 -and (Test-Show 'gauges')) { Update-Stats }
+            if (Test-Show 'light') { Receive-LightFetch; Receive-LightChannel; if ($now -ge $script:lightFetchAt) { Start-LightFetch }; if ($script:tick % 20 -eq 0) { Update-Light } }
             if ($script:tick % 3 -eq 0 -and (Test-Path $cfgPath) -and (Get-Item $cfgPath).LastWriteTimeUtc -ne $script:cfgStamp) { Log 'config змінено, перезапуск'; Restart-Widget }
             if ($script:tick % 10 -eq 0) { Update-Battery; if (-not $cfg.pinToDesktop -and $script:hwnd) { [void][DW]::SetWindowPos($script:hwnd, [IntPtr]1, 0, 0, 0, 0, 0x13); foreach ($mh in $script:mirrorHandles) { [void][DW]::SetWindowPos($mh, [IntPtr]1, 0, 0, 0, 0, 0x13) } } }
             if ($script:tick % 5 -eq 0) { Update-Drives }
-            if ($now -ge $script:wxNext) { Update-Weather }
+            if ($now -ge $script:wxNext -and (Test-Show 'weather')) { Update-Weather }
         }
         catch { Log "tick: $($_.Exception.Message)" }
     })
 
-# ---------- дублювання на інших моніторах (жива копія тієї ж картинки, без кліків) ----------
+# ---------- дублювання на інших моніторах (жива копія тієї ж картинки; її теж можна тягати) ----------
 $script:mirrors = [System.Collections.ArrayList]::new(); $script:mirrorHandles = @()
 function Update-Mirrors {
     try {
@@ -830,17 +971,21 @@ function Update-Mirrors {
             $x = [int][Math]::Max($wa.Left, [Math]::Min($wa.Left + $relX, $wa.Right - $wpx)); $y = [int][Math]::Max($wa.Top, [Math]::Min($wa.Top + $relY, $wa.Bottom - $hpx))
             $mw = [Window]::new()
             $mw.WindowStyle = 'None'; $mw.AllowsTransparency = $true; $mw.Background = [Brushes]::Transparent
-            $mw.ShowInTaskbar = $false; $mw.ShowActivated = $false; $mw.ResizeMode = 'NoResize'; $mw.IsHitTestVisible = $false
+            $mw.ShowInTaskbar = $false; $mw.ShowActivated = $false; $mw.ResizeMode = 'NoResize'
             $mw.WindowStartupLocation = 'Manual'; $mw.Left = $x / $dpi; $mw.Top = $y / $dpi
             $mw.Width = $win.ActualWidth; $mw.Height = $win.ActualHeight; $mw.Opacity = $win.Opacity
             $rect = [System.Windows.Shapes.Rectangle]::new(); $rect.Width = $Stack.ActualWidth; $rect.Height = $Stack.ActualHeight
-            $rect.HorizontalAlignment = 'Left'; $rect.VerticalAlignment = 'Top'
+            $rect.HorizontalAlignment = 'Left'; $rect.VerticalAlignment = 'Top'; $rect.LayoutTransform = $Stack.LayoutTransform
             $vb = [VisualBrush]::new($Stack); $vb.Stretch = 'None'; $vb.AlignmentX = 'Left'; $vb.AlignmentY = 'Top'
             $rect.Fill = $vb; $mw.Content = $rect
             $mw.Show()
             $h = [System.Windows.Interop.WindowInteropHelper]::new($mw).Handle
             [void][DW]::SetWindowLong($h, -20, ([DW]::GetWindowLong($h, -20) -bor 0x80 -bor 0x08000000))
             [void][DW]::SetWindowPos($h, [IntPtr]1, $x, $y, $wpx, $hpx, 0x10)
+            $mw.Tag = $h
+            $mw.add_MouseLeftButtonDown({ param($s, $e) Start-Drag $s ([IntPtr]$s.Tag) })
+            $mw.add_MouseMove({ Move-Drag })
+            $mw.add_MouseLeftButtonUp({ End-Drag })
             [void]$script:mirrors.Add($mw); $script:mirrorHandles += $h
         }
         Log "mirrors: $($script:mirrors.Count)"
@@ -860,6 +1005,26 @@ function Move-ToOtherMonitor {
     Save-Cfg; Restart-Widget
 }
 
+# перерахунок масштабу під висоту екрана після зміни складу віджетів (вертикальний режим)
+function Update-Fit {
+    if ($isH -or -not $script:hwnd) { return }
+    $dpi = [VisualTreeHelper]::GetDpi($win).DpiScaleX
+    $wa = [System.Windows.Forms.Screen]::FromHandle($script:hwnd).WorkingArea
+    $Stack.LayoutTransform = [Transform]::Identity
+    $win.Width = $cols * ([double]$cfg.width + 8); $win.UpdateLayout()
+    $script:fitH = $Stack.ActualHeight
+    $hpx = [int]($win.ActualHeight * $dpi)
+    $availH = $wa.Bottom - [int]($win.Top * $dpi) - [int](14 * $dpi)
+    if ($hpx -gt $availH -and $availH -gt 300) {
+        $sc = $availH / $hpx
+        $Stack.LayoutTransform = [ScaleTransform]::new($sc, $sc)
+        $win.Width = $win.Width * $sc; $win.UpdateLayout()
+        Log "refit: scale=$([Math]::Round($sc,2))"
+    }
+}
+# висота вмісту змінилась (диски, події, віджети, підключили флешку...) - підганяємо масштаб заново
+$script:fitH = 0
+$Stack.add_SizeChanged({ if ($script:placed -and [Math]::Abs($Stack.ActualHeight - $script:fitH) -gt 1) { [void]$win.Dispatcher.BeginInvoke([Action] { Update-Fit; Update-Mirrors }) } })
 # ---------- посадка на робочий стіл ----------
 $script:placed = $false
 $win.Add_ContentRendered({
@@ -872,6 +1037,17 @@ $win.Add_ContentRendered({
             if (-not $scr) { $scr = [System.Windows.Forms.Screen]::PrimaryScreen }
             $wa = $scr.WorkingArea
             $wpx = [int]($win.ActualWidth * $dpi); $hpx = [int]($win.ActualHeight * $dpi)
+            # вертикальний режим: не вилазити за низ екрана (малий монітор) - стискаємо весь стовпчик, лишаємо ~14 px знизу
+            if (-not $isH) {
+                $availH = ($wa.Bottom - $wa.Top) - [int]($cfg.top * $dpi) - [int](14 * $dpi)
+                if ($hpx -gt $availH -and $availH -gt 300) {
+                    $sc = $availH / $hpx
+                    $Stack.LayoutTransform = [ScaleTransform]::new($sc, $sc)
+                    $win.Width = $win.Width * $sc; $win.UpdateLayout()
+                    $wpx = [int]($win.ActualWidth * $dpi); $hpx = [int]($win.ActualHeight * $dpi)
+                    Log "fit: scale=$([Math]::Round($sc,2))"
+                }
+            }
             $x = $wa.Right - $wpx - [int]($cfg.right * $dpi); $y = $wa.Top + [int]($cfg.top * $dpi)
             if ($null -ne $cfg.left) { $x = $wa.Left + [int]($cfg.left * $dpi) }
             $x = [Math]::Max($wa.Left, [Math]::Min($x, $wa.Right - $wpx)); $y = [Math]::Max($wa.Top, [Math]::Min($y, $wa.Bottom - $hpx))
@@ -890,6 +1066,7 @@ $win.Add_ContentRendered({
                 }
             }
             if (-not $pinned) { [void][DW]::SetWindowPos($hwnd, [IntPtr]1, $x, $y, $wpx, $hpx, 0x10 -bor 0x40) }
+            $script:fitH = $Stack.ActualHeight
             Log "placed x=$x y=$y w=$wpx h=$hpx dpi=$dpi pinned=$pinned"
             Update-Mirrors
         }
@@ -898,53 +1075,58 @@ $win.Add_ContentRendered({
 
 # ---------- перетягування мишею з прилипанням до сітки і країв екрана ----------
 $script:drag = $null
-$win.Add_MouseLeftButtonDown({
-        if ([bool]$cfg.locked) { return }
-        try {
-            $dpi = [VisualTreeHelper]::GetDpi($win).DpiScaleX
-            $p = [System.Windows.Forms.Cursor]::Position
-            $script:drag = @{ cx = $p.X; cy = $p.Y; x = [int]($win.Left * $dpi); y = [int]($win.Top * $dpi); w = [int]($win.ActualWidth * $dpi); h = [int]($win.ActualHeight * $dpi); dpi = $dpi
-                wa = [System.Windows.Forms.Screen]::FromHandle($script:hwnd).WorkingArea }
-            $script:drag.nx = $script:drag.x; $script:drag.ny = $script:drag.y; $script:drag.scr = [System.Windows.Forms.Screen]::FromHandle($script:hwnd).DeviceName
-            [void]$win.CaptureMouse()
+function Start-Drag($src, [IntPtr]$hw) {
+    if ([bool]$cfg.locked) { return }
+    try {
+        $dpi = [VisualTreeHelper]::GetDpi($win).DpiScaleX
+        $p = [System.Windows.Forms.Cursor]::Position
+        $scrN = [System.Windows.Forms.Screen]::FromHandle($hw)
+        $script:drag = @{ cx = $p.X; cy = $p.Y; x = [int]($src.Left * $dpi); y = [int]($src.Top * $dpi); w = [int]($win.ActualWidth * $dpi); h = [int]($win.ActualHeight * $dpi); dpi = $dpi
+            wa = $scrN.WorkingArea; hwnd = $hw; src = $src; mirror = ($src -ne $win) }
+        $script:drag.nx = $script:drag.x; $script:drag.ny = $script:drag.y; $script:drag.scr = $scrN.DeviceName
+        [void]$src.CaptureMouse()
+    }
+    catch { Log "dragstart: $($_.Exception.Message)" }
+}
+function Move-Drag {
+    if (-not $script:drag) { return }
+    try {
+        $d = $script:drag; $p = [System.Windows.Forms.Cursor]::Position
+        $scr = [System.Windows.Forms.Screen]::FromPoint($p); $wa = $scr.WorkingArea; $d.wa = $wa; $d.scr = $scr.DeviceName
+        $nx = $d.x + $p.X - $d.cx; $ny = $d.y + $p.Y - $d.cy
+        $g = [double]$cfg.grid * $d.dpi; $th = [double]$cfg.snap * $d.dpi
+        if ($g -gt 0) { $nx = $wa.Left + [Math]::Round(($nx - $wa.Left) / $g) * $g; $ny = $wa.Top + [Math]::Round(($ny - $wa.Top) / $g) * $g }
+        if ($th -gt 0) {
+            if ([Math]::Abs($nx - $wa.Left) -lt $th) { $nx = $wa.Left }
+            if ([Math]::Abs($nx + $d.w - $wa.Right) -lt $th) { $nx = $wa.Right - $d.w }
+            if ([Math]::Abs($ny - $wa.Top) -lt $th) { $ny = $wa.Top }
+            if ([Math]::Abs($ny + $d.h - $wa.Bottom) -lt $th) { $ny = $wa.Bottom - $d.h }
         }
-        catch { Log "dragstart: $($_.Exception.Message)" }
-    })
-$win.Add_MouseMove({
-        if (-not $script:drag) { return }
-        try {
-            $d = $script:drag; $p = [System.Windows.Forms.Cursor]::Position
-            $scr = [System.Windows.Forms.Screen]::FromPoint($p); $wa = $scr.WorkingArea; $d.wa = $wa; $d.scr = $scr.DeviceName
-            $nx = $d.x + $p.X - $d.cx; $ny = $d.y + $p.Y - $d.cy
-            $g = [double]$cfg.grid * $d.dpi; $th = [double]$cfg.snap * $d.dpi
-            if ($g -gt 0) { $nx = $wa.Left + [Math]::Round(($nx - $wa.Left) / $g) * $g; $ny = $wa.Top + [Math]::Round(($ny - $wa.Top) / $g) * $g }
-            if ($th -gt 0) {
-                if ([Math]::Abs($nx - $wa.Left) -lt $th) { $nx = $wa.Left }
-                if ([Math]::Abs($nx + $d.w - $wa.Right) -lt $th) { $nx = $wa.Right - $d.w }
-                if ([Math]::Abs($ny - $wa.Top) -lt $th) { $ny = $wa.Top }
-                if ([Math]::Abs($ny + $d.h - $wa.Bottom) -lt $th) { $ny = $wa.Bottom - $d.h }
-            }
-            $nx = [int][Math]::Max($wa.Left, [Math]::Min($nx, $wa.Right - $d.w)); $ny = [int][Math]::Max($wa.Top, [Math]::Min($ny, $wa.Bottom - $d.h))
-            $d.nx = $nx; $d.ny = $ny
-            [void][DW]::SetWindowPos($script:hwnd, [IntPtr]::Zero, $nx, $ny, 0, 0, 0x15)
-        }
-        catch { Log "dragmove: $($_.Exception.Message)" }
-    })
-$win.Add_MouseLeftButtonUp({
-        if (-not $script:drag) { return }
-        try {
-            $d = $script:drag; $script:drag = $null; $win.ReleaseMouseCapture()
-            Log "drag start=($($d.x),$($d.y)) cur0=($($d.cx),$($d.cy)) end=($($d.nx),$($d.ny)) cursor=$([System.Windows.Forms.Cursor]::Position)"
-            $cfg['monitor'] = $d.scr
-            $cfg['left'] = [int][Math]::Round(($d.nx - $d.wa.Left) / $d.dpi)
-            $cfg['top'] = [int][Math]::Round(($d.ny - $d.wa.Top) / $d.dpi)
-            Save-Cfg
-            if (-not $cfg.pinToDesktop) { [void][DW]::SetWindowPos($script:hwnd, [IntPtr]1, 0, 0, 0, 0, 0x13) }
-            Update-Mirrors
-        }
-        catch { Log "dragend: $($_.Exception.Message)" }
-    })
-# ---------- значок у треї ----------
+        $nx = [int][Math]::Max($wa.Left, [Math]::Min($nx, $wa.Right - $d.w)); $ny = [int][Math]::Max($wa.Top, [Math]::Min($ny, $wa.Bottom - $d.h))
+        $d.nx = $nx; $d.ny = $ny
+        [void][DW]::SetWindowPos($d.hwnd, [IntPtr]::Zero, $nx, $ny, 0, 0, 0x15)
+    }
+    catch { Log "dragmove: $($_.Exception.Message)" }
+}
+function End-Drag {
+    if (-not $script:drag) { return }
+    try {
+        $d = $script:drag; $script:drag = $null; $d.src.ReleaseMouseCapture()
+        Log "drag$(if ($d.mirror) { '(mirror)' }) start=($($d.x),$($d.y)) end=($($d.nx),$($d.ny)) screen=$($d.scr)"
+        # дублікат перетягнули: справжнє вікно їде на те саме місце
+        if ($d.mirror) { [void][DW]::SetWindowPos($script:hwnd, [IntPtr]::Zero, $d.nx, $d.ny, 0, 0, 0x15) }
+        $cfg['monitor'] = $d.scr
+        $cfg['left'] = [int][Math]::Round(($d.nx - $d.wa.Left) / $d.dpi)
+        $cfg['top'] = [int][Math]::Round(($d.ny - $d.wa.Top) / $d.dpi)
+        Save-Cfg
+        if (-not $cfg.pinToDesktop) { [void][DW]::SetWindowPos($script:hwnd, [IntPtr]1, 0, 0, 0, 0, 0x13) }
+        if ($d.mirror) { [void]$win.Dispatcher.BeginInvoke([Action] { Update-Mirrors }) } else { Update-Mirrors }
+    }
+    catch { Log "dragend: $($_.Exception.Message)" }
+}
+$win.Add_MouseLeftButtonDown({ Start-Drag $win $script:hwnd })
+$win.Add_MouseMove({ Move-Drag })
+$win.Add_MouseLeftButtonUp({ End-Drag })# ---------- значок у треї ----------
 $ni = [System.Windows.Forms.NotifyIcon]::new()
 $iconPath = Join-Path $root 'icon.ico'
 $ni.Icon = if (Test-Path $iconPath) { $sz = [System.Windows.Forms.SystemInformation]::SmallIconSize; [System.Drawing.Icon]::new($iconPath, $sz.Width, $sz.Height) } else { [System.Drawing.SystemIcons]::Application }
@@ -982,6 +1164,39 @@ foreach ($opt in @(@('all', 'Усі диски'), @('removable', 'Лише зм�
 }
 $script:ledSubs = $ledSubs
 [void]$menu.Items.Add($ledMenu)
+$showMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Показувати віджети')
+foreach ($k in $script:cardMap.Keys) {
+    $si = [System.Windows.Forms.ToolStripMenuItem]::new($script:cardMap[$k][0]); $si.Tag = $k; $si.CheckOnClick = $true; $si.Checked = (Test-Show $k)
+    $si.add_Click({ param($s, $e)
+            $k = [string]$s.Tag
+            $sh = [ordered]@{}; foreach ($kk in $script:cardMap.Keys) { $sh[$kk] = (Test-Show $kk) }
+            $sh[$k] = [bool]$s.Checked; $cfg['show'] = $sh; Save-Cfg
+            $script:cardMap[$k][1].Visibility = $(if ($s.Checked) { 'Visible' } else { 'Collapsed' })
+            if ($s.Checked) {
+                switch ($k) { 'weather' { $script:wxNext = Get-Date } 'light' { $script:lightFetchAt = Get-Date; Update-Light } 'battery' { Update-Battery } 'gauges' { Update-Stats } }
+            }
+            $win.UpdateLayout(); Update-Fit; Update-Mirrors
+        })
+    [void]$showMenu.DropDownItems.Add($si)
+}
+[void]$menu.Items.Add($showMenu)
+$ordMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Порядок віджетів')
+foreach ($k in $script:cardMap.Keys) {
+    $oi = [System.Windows.Forms.ToolStripMenuItem]::new($script:cardMap[$k][0])
+    foreach ($dir in @(@(-1, 'Вище'), @(1, 'Нижче'))) {
+        $di = [System.Windows.Forms.ToolStripMenuItem]::new($dir[1]); $di.Tag = "$k|$($dir[0])"
+        $di.add_Click({ param($s, $e)
+                $kk, $dd = ([string]$s.Tag).Split('|'); $i = $script:order.IndexOf($kk); $j = $i + [int]$dd
+                if ($j -lt 0 -or $j -ge $script:order.Count) { return }
+                $script:order.RemoveAt($i); $script:order.Insert($j, $kk)
+                $cfg['order'] = @($script:order); Save-Cfg
+                Set-CardOrder; $win.UpdateLayout(); Update-Fit; Update-Mirrors
+            })
+        [void]$oi.DropDownItems.Add($di)
+    }
+    [void]$ordMenu.DropDownItems.Add($oi)
+}
+[void]$menu.Items.Add($ordMenu)
 $lockItem = $menu.Items.Add('x')
 function Set-LockText { $lockItem.Text = $(if ([bool]$cfg.locked) { 'Розблокувати позицію (дозволити перетягування)' } else { 'Заблокувати позицію (вимкнути перетягування)' }) }
 Set-LockText
@@ -1003,6 +1218,17 @@ $timer.Start()
 $app = [Application]::new()
 $app.ShutdownMode = 'OnExplicitShutdown'
 try { [void]$app.Run($win) } finally { $ni.Visible = $false; $ni.Dispose() }
+
+
+
+
+
+
+
+
+
+
+
 
 
 

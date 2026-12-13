@@ -5,3 +5,5 @@ last-weather.json
 widget.log
 events-cache-*.ics
 *.bak
+last-light.json
+last-light-real.json
