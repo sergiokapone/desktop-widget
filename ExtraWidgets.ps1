@@ -271,6 +271,8 @@ function Start-PhoneFetch([string]$key) {
         # adb довго вважає «підключеним» телефон, у якого вимкнули налагодження: перевіряємо, чи порт справді відповідає, інакше розриваємо
         function Test-Port([string]$h, [int]$pt) { $c = [System.Net.Sockets.TcpClient]::new(); try { $t = $c.ConnectAsync($h, $pt); [void]$t.Wait(800); $c.Connected } catch { $false } finally { $c.Dispose() } }
         function Get-Dev {
+            # записи бездротових з'єднань зі станом offline (телефон вимкнув налагодження) самі не зникають - прибираємо
+            foreach ($ln in @(& $adb devices 2>$null | Select-Object -Skip 1 | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+:\d+\s+offline' })) { & $adb disconnect (($ln -split '\s+')[0]) 2>$null | Out-Null }
             $all = @(& $adb devices 2>$null | Select-Object -Skip 1 | Where-Object { $_ -match '\sdevice$' } | ForEach-Object { ($_ -split '\s+')[0] })
             $live = @()
             foreach ($sr in $all) {
