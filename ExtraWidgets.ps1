@@ -260,6 +260,55 @@ $script:extraHandlers['phone'] = {
     $phTxt.Text = $(if ($stc -eq 5) { 'Заряджено' } elseif ($stc -eq 2 -or $plug) { 'Заряджається' } else { 'Від батареї' }) + $(if ($null -ne $tp) { " · $(Fmt $tp '0.#')°" } else { '' })
 }
 
+# ---------------- Сонце й космічна погода (NASA SDO + NOAA SWPC, без ключа) ----------------
+$spImg = [System.Windows.Controls.Image]::new(); $spImg.Width = 120; $spImg.Height = 120; $spImg.Cursor = 'Hand'; $spImg.HorizontalAlignment = 'Center'
+$spCap = TB '' 9 'Normal'; $spCap.Opacity = 0.75; $spCap.HorizontalAlignment = 'Center'; $spCap.Margin = '0,2,0,3'
+$spKp = TB '' 11 'SemiBold'; $spWind = TB '' 10 'Normal'; $spFl = TB '' 10 'Normal'
+$spBody = [StackPanel]::new()
+foreach ($c in $spImg, $spCap, $spKp, $spWind, $spFl) { [void]$spBody.Children.Add($c) }
+Add-ExtraCard 'space' 'Сонце й космічна погода' $spBody
+$script:sunBands = @(@('0193', '193 Å · корона'), @('0304', '304 Å · хромосфера'), @('HMIIC', 'видимий диск'))
+$script:sunIdx = 0; $script:sunTime = ''
+function Set-SunImage {
+    $bd = $script:sunBands[$script:sunIdx]
+    $bi = [System.Windows.Media.Imaging.BitmapImage]::new()
+    $bi.BeginInit()
+    $bi.UriSource = [Uri]::new("https://sdo.gsfc.nasa.gov/assets/img/latest/latest_256_$($bd[0]).jpg?t=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())")
+    $bi.CreateOptions = 'IgnoreImageCache'
+    $bi.EndInit()
+    $spImg.Source = $bi
+    $spCap.Text = "SDO · $($bd[1])"
+    $spImg.ToolTip = "NASA SDO. Клік змінює діапазон: 193 Å (корональні діри), 304 Å (протуберанці), видимий диск (плями). Оновлено $($script:sunTime)"
+}
+$spImg.Add_MouseLeftButtonUp({ if ($script:placed) { $script:sunIdx = ($script:sunIdx + 1) % $script:sunBands.Count; Set-SunImage } })
+$script:extraStart['space'] = {
+    $script:extraNext['space'] = (Get-Date).AddMinutes(15)
+    $sb = {
+        $h = { param($u) $r = Invoke-WebRequest $u -TimeoutSec 20 -UseBasicParsing; if ($r.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($r.Content) } else { [string]$r.Content } }
+        $o = @{}
+        try { $k = (& $h 'https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json') | ConvertFrom-Json; $o.kp = @($k)[-1].Kp } catch { }
+        try { $o.wind = ((& $h 'https://services.swpc.noaa.gov/products/summary/solar-wind-speed.json') | ConvertFrom-Json).proton_speed } catch { }
+        try { $o.flare = ((& $h 'https://services.swpc.noaa.gov/json/goes/primary/xray-flares-latest.json') | ConvertFrom-Json).current_class } catch { }
+        $o | ConvertTo-Json -Compress
+    }
+    Start-ExtraJob 'space' $sb @()
+}
+$script:extraHandlers['space'] = {
+    param($t)
+    $o = $t | ConvertFrom-Json
+    if ($null -ne $o.kp) {
+        $kp = [double]$o.kp
+        $lv = @(@(4, 'спокійно', '#47C97A'), @(5, 'слабка буря', '#FFD34D'), @(6, 'буря G1-G2', '#FFA23D'), @(99, 'сильна буря', '#FF5A4D'))
+        foreach ($l in $lv) { if ($kp -lt $l[0]) { $spKp.Text = "Kp $(Fmt $kp '0.#') · $($l[1])"; $spKp.Foreground = Br $l[2]; break } }
+    }
+    if ($null -ne $o.wind) { $spWind.Text = "Сонячний вітер $([int]$o.wind) км/с" }
+    if ($o.flare) {
+        $fc = [string]$o.flare; $spFl.Text = "Рентген: клас $fc"
+        $spFl.Foreground = Br $(switch -Regex ($fc) { '^[XM]' { '#FF5A4D' } '^C' { '#FFD34D' } default { '#9FB6CC' } })
+    }
+    $script:sunTime = (Get-Date).ToString('HH:mm')
+    Set-SunImage
+}
 # ---------------- найважчі процеси ----------------
 $pcRows = @()
 $pcList = [StackPanel]::new()
@@ -337,7 +386,7 @@ $script:extraHandlers['hist'] = {
     if ($script:histItems.Count) { Step-History $false } else { $hsYear.Text = ''; $hsText.Text = 'На цю дату в науці нічого відомого не знайшлось.' }
 }
 # ---------------- спільні: ширина, початок, тік ----------------
-foreach ($k in 'alert', 'air', 'rates', 'phone', 'hist') { $script:extraNext[$k] = Get-Date }
+foreach ($k in 'alert', 'air', 'rates', 'phone', 'hist', 'space') { $script:extraNext[$k] = Get-Date }
 function Update-ExtraTick($now) {
     Receive-ExtraJobs
     foreach ($k in @($script:extraNext.Keys)) {

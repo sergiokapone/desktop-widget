@@ -43,7 +43,8 @@
     "moon": true,
     "phone": true,
     "procs": true,
-    "hist": true
+    "hist": true,
+    "space": true
   },
   "lightChannelSeconds": 300,
   "alertRegion": "м. Київ",
