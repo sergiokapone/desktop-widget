@@ -299,35 +299,42 @@ function Update-Procs {
     if ($mt) { $pcMem.Text = "RAM: $($mt.Key) $(Fmt ($mt.Value / 1GB) '0.0') ГБ" }
 }
 
-# ---------------- цього дня в історії (uk.wikipedia, без ключа) ----------------
+# ---------------- наука цього дня (uk.wikipedia onthisday, без ключа; фільтр за науковими словами й професіями) ----------------
 $hsYear = TB '' 12 'SemiBold' '#FFB547'; $hsText = TB '' 10 'Normal'; $hsText.TextWrapping = 'Wrap'
 $hsBody = [StackPanel]::new(); [void]$hsBody.Children.Add($hsYear); [void]$hsBody.Children.Add($hsText)
-Add-ExtraCard 'hist' 'Цього дня' $hsBody
+Add-ExtraCard 'hist' 'Наука цього дня' $hsBody
 $script:histItems = @(); $script:histIdx = 0
+$script:sciEv = '(?<![а-яіїєґ])(?:науков|вчен|фізик|хімік|астроном|біолог|математик|телескоп|космі|космос|ракет|супутник|зонд|планет|комет|нобел|експеримент|лаборатор|вакцин|реактор|комп.ютер|інтернет|квантов|днк|мікроскоп|винахід|винайш|теорі[яюї]|гіпотез|консорціум|протокол|процесор|лазер|електрон|атомн|ядерн|радіоактив|антибіотик|відкрив|відкрит[тоі] .{0,40}(?:елемент|закон|частинк|планет|зір|комет|галактик|вірус|бактері))'
+$script:sciPerson = '(?<![а-яіїєґ])(?:фізик|фізико|хімік|астроном|біолог|математик|винахідник|вчений|науковець|природознавець|інженер|електротехнік|лікар|геолог|космонавт|астронавт|генетик|програміст|кібернетик|ботанік|зоолог|палеонтолог|мікробіолог|дослідник|хірург|біохімік|геофізик|метеоролог|механік|нобелівськ|фізіолог|анатом|імунолог|вірусолог|винахідниця)'
 function Step-History([bool]$advance) {
     if (-not $script:histItems.Count) { return }
     if ($advance) { $script:histIdx = ($script:histIdx + 1) % $script:histItems.Count }
     $it = $script:histItems[$script:histIdx % $script:histItems.Count]
-    $hsYear.Text = [string]$it.year; $hsText.Text = [string]$it.short; $hsText.ToolTip = [string]$it.text
+    $hsYear.Text = [string]$it.head; $hsText.Text = [string]$it.short; $hsText.ToolTip = [string]$it.text
 }
 $script:extraStart['hist'] = {
     $nowd = Get-Date
     $script:extraNext['hist'] = $nowd.Date.AddDays(1).AddMinutes(1)
-    Start-ExtraJob 'hist' $script:httpGet @("https://uk.wikipedia.org/api/rest_v1/feed/onthisday/events/$($nowd.ToString('MM'))/$($nowd.ToString('dd'))")
+    Start-ExtraJob 'hist' $script:httpGet @("https://uk.wikipedia.org/api/rest_v1/feed/onthisday/all/$($nowd.ToString('MM'))/$($nowd.ToString('dd'))")
 }
 $script:extraHandlers['hist'] = {
     param($t)
-    $ev = @(($t | ConvertFrom-Json).events)
+    $j = $t | ConvertFrom-Json
     $items = @()
-    foreach ($e2 in $ev) {
-        $tx = ([string]$e2.text) -replace '\s+', ' '
-        $sh = $tx; if ($sh.Length -gt 150) { $cut = $sh.Substring(0, 150); $sp = $cut.LastIndexOf(' '); if ($sp -gt 80) { $cut = $cut.Substring(0, $sp) }; $sh = $cut.TrimEnd(',', ';', ' ') + '…' }
-        $items += [pscustomobject]@{ year = $e2.year; text = $tx; short = $sh }
+    foreach ($kind in @(@('events', 'подія'), @('births', 'народився'), @('deaths', 'помер'))) {
+        foreach ($e2 in @($j.($kind[0]))) {
+            $tx = ([string]$e2.text) -replace '\s+', ' '
+            $desc = (@($e2.pages | ForEach-Object { $_.description }) -join ' ')
+            $ok = $(if ($kind[0] -eq 'events') { $tx -match $script:sciEv } else { ($desc -match $script:sciPerson) -or ($tx -match $script:sciPerson) })
+            if (-not $ok) { continue }
+            $sh = $tx; if ($sh.Length -gt 240) { $cut = $sh.Substring(0, 240); $sp = $cut.LastIndexOf(' '); if ($sp -gt 150) { $cut = $cut.Substring(0, $sp) }; $sh = $cut.TrimEnd(',', ';', ' ') + '…' }
+            $items += [pscustomobject]@{ head = "$($e2.year) · $($kind[1])"; text = $tx; short = $sh }
+        }
     }
-    $script:histItems = @($items | Sort-Object { $_.text.Length } | Select-Object -First 14)
+    $script:histItems = @($items | Select-Object -First 16)
     $script:histIdx = 0
-    $script:extraCards['hist'][2].Text = 'Цього дня · ' + (Get-Date).ToString('d MMMM', $ukc)
-    Step-History $false
+    $script:extraCards['hist'][2].Text = 'Наука цього дня · ' + (Get-Date).ToString('d MMMM', $ukc)
+    if ($script:histItems.Count) { Step-History $false } else { $hsYear.Text = ''; $hsText.Text = 'На цю дату в науці нічого відомого не знайшлось.' }
 }
 # ---------------- спільні: ширина, початок, тік ----------------
 foreach ($k in 'alert', 'air', 'rates', 'phone', 'hist') { $script:extraNext[$k] = Get-Date }

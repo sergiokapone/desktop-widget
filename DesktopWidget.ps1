@@ -1063,8 +1063,25 @@ function Move-ToOtherMonitor {
 }
 
 # перерахунок масштабу під висоту екрана після зміни складу віджетів (вертикальний режим)
-function Update-Fit {
+# ліва колонка нижча за праву: остання її картка розтягується до низу (висоту задає права колонка).
+# Без скидання й повторного компонування: рахуємо природну висоту через Measure, повертаємо $true, якщо щось змінилось.
+function Update-ColFill {
+    if ($isH) { return $false }
+    $vis = @($Stack2.Children | Where-Object { $_.Visibility -eq 'Visible' })
+    if (-not $vis.Count) { return $false }
+    $last = $vis[$vis.Count - 1]; $changed = $false
+    foreach ($c in $Stack2.Children) { if ($c -ne $last -and $c.MinHeight -ne 0) { $c.MinHeight = 0; $changed = $true } }
+    $others = $Stack2.ActualHeight - $last.ActualHeight
+    $target = $Stack.ActualHeight - $others
+    $old = $last.MinHeight
+    $last.MinHeight = 0; $last.Measure([Size]::new($last.Width, [double]::PositiveInfinity)); $nat = $last.DesiredSize.Height
+    $want = $(if ($target - $nat -gt 1) { $target } else { 0 })
+    $last.MinHeight = $want
+    if ([Math]::Abs($want - $old) -gt 0.5) { $changed = $true }
+    $changed
+}function Update-Fit {
     if ($isH -or -not $script:hwnd) { return }
+    foreach ($c in $Stack2.Children) { $c.MinHeight = 0 }
     $dpi = [VisualTreeHelper]::GetDpi($win).DpiScaleX
     $wa = [System.Windows.Forms.Screen]::FromHandle($script:hwnd).WorkingArea
     $RootPanel.LayoutTransform = [Transform]::Identity
@@ -1078,9 +1095,12 @@ function Update-Fit {
         $win.Width = $win.Width * $sc; $win.UpdateLayout()
         Log "refit: scale=$([Math]::Round($sc,2))"
     }
+    [void](Update-ColFill)
 }
 # висота вмісту змінилась (диски, події, віджети, підключили флешку...) - підганяємо масштаб заново
 $script:fitH = 0
+# зміна висоти лише лівої колонки (прийшов новий текст тощо): перерахувати заповнення
+$Stack2.add_SizeChanged({ if ($script:placed -and -not $isH -and [Math]::Abs($Stack2.ActualHeight - $Stack.ActualHeight) -gt 4 -and $Stack2.ActualHeight -lt $Stack.ActualHeight) { [void]$win.Dispatcher.BeginInvoke([Action] { if (Update-ColFill) { Update-Mirrors } }) } })
 $RootPanel.add_SizeChanged({ if ($script:placed -and [Math]::Abs($RootPanel.ActualHeight - $script:fitH) -gt 1) { [void]$win.Dispatcher.BeginInvoke([Action] { Update-Fit; Update-Mirrors }) } })
 # ---------- посадка на робочий стіл ----------
 $script:placed = $false
@@ -1124,6 +1144,7 @@ $win.Add_ContentRendered({
             }
             if (-not $pinned) { [void][DW]::SetWindowPos($hwnd, [IntPtr]1, $x, $y, $wpx, $hpx, 0x10 -bor 0x40) }
             $script:fitH = $RootPanel.ActualHeight
+            [void](Update-ColFill)
             Log "placed x=$x y=$y w=$wpx h=$hpx dpi=$dpi pinned=$pinned"
             Update-Mirrors
         }
