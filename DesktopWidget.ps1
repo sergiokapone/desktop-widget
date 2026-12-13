@@ -23,12 +23,12 @@ if (-not $script:mutex.WaitOne(0)) { exit }
 $cfg = [ordered]@{
     city = 'Київ'; lat = 50.4501; lon = 30.5234
     width = 150; right = 14; top = 8
-    opacity = 1.0; pinToDesktop = $false; weatherMinutes = 15
+    opacity = 1.0; pinToDesktop = $false; weatherMinutes = 5
     layout = 'vertical'; columns = 0; grid = 10; snap = 12; locked = $false; mirror = $false
     batWarn = 50; batLow = 20
     diskLeds = 'all'; ledMaxHz = 3; drivesShow = 'all'
     calendars = @(); eventsDays = 7; eventsMax = 0; eventsMinutes = 15
-    lightRegion = 'kyiv-region'; lightQueue = '5.1'; lightMinutes = 5; lightChannel = 'svitlobot_fot_svitlo'; lightChannelSeconds = 60
+    lightRegion = 'kyiv-region'; lightQueue = '5.1'; lightMinutes = 5; lightChannel = 'svitlobot_fot_svitlo'; lightChannelSeconds = 300
     show = [ordered]@{ clock = $true; weather = $true; calendar = $true; date = $true; battery = $true; light = $true; gauges = $true; drives = $true }
 }
 if (Test-Path $cfgPath) {

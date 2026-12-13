@@ -7,7 +7,7 @@
   "top": 8,
   "opacity": 1.0,
   "pinToDesktop": false,
-  "weatherMinutes": 15,
+  "weatherMinutes": 5,
   "layout": "vertical",
   "columns": 0,
   "grid": 10,
@@ -37,5 +37,5 @@
     "gauges": true,
     "drives": true
   },
-  "lightChannelSeconds": 60
+  "lightChannelSeconds": 300
 }
