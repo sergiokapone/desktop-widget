@@ -298,6 +298,20 @@ if ($isH) {
     [void]$RootPanel.Children.Add($Stack); [void]$RootPanel.Children.Add($w2)
     Set-Variable -Name Stack2 -Value $w2 -Scope Script
 }
+# "лампочка на панелі": рамка картки червона (2) / жовта (1) / звичайна (0). Товщина 2 px, відступ зменшується на 1, тож розмір картки не міняється
+$script:warnOrig = @{}; $script:warnLvl = @{}
+function Set-CardWarn($card, [int]$lvl) {
+    if (-not $card) { return }
+    if (-not $script:warnOrig.ContainsKey($card)) { $script:warnOrig[$card] = $card.Padding; $script:warnLvl[$card] = 0 }
+    if ($script:warnLvl[$card] -eq $lvl) { return }
+    $script:warnLvl[$card] = $lvl
+    $o = $script:warnOrig[$card]
+    if ($lvl -le 0) { $card.ClearValue([Border]::BorderBrushProperty); $card.BorderThickness = [Thickness]::new(1); $card.Padding = $o; return }
+    $card.BorderBrush = Br $(if ($lvl -ge 2) { '#FF5A4D' } else { '#FFB547' })
+    $card.BorderThickness = [Thickness]::new(2)
+    $card.Padding = [Thickness]::new([Math]::Max(0, $o.Left - 1), [Math]::Max(0, $o.Top - 1), [Math]::Max(0, $o.Right - 1), [Math]::Max(0, $o.Bottom - 1))
+}
+function Get-BatWarn([int]$pct, [bool]$charging) { if ($charging) { return 0 }; if ($pct -le [int]$cfg.batLow) { return 2 }; if ($pct -le [int]$cfg.batLow * 1.5) { return 1 }; 0 }
 . (Join-Path $root 'ExtraWidgets.ps1')
 $script:cardMap = [ordered]@{ clock = @('Годинник', $ClockCard); light = @('Наявність світла', $LightCard); weather = @('Погода', $WxCard); calendar = @('Календар', $CalCard); date = @('Дата й події', $DateCard)
     battery = @('Батарея', $BatCard); gauges = @('Процесор і RAM', $GaugesCard); drives = @('Диски', $DrivesCard) }
@@ -585,6 +599,7 @@ function Update-Battery {
     $BatFill.Width = [Math]::Max(1, 31 * [Math]::Min(1.0, $ps.BatteryLifePercent))   # 31 = внутрішня ширина значка (40 - поля 3 і 6)
     $charging = [bool]($ps.BatteryChargeStatus -band [System.Windows.Forms.BatteryChargeStatus]::Charging)
     $BatFill.Background = Br $(if ($charging) { '#47A8FF' } elseif ($p -le [int]$cfg.batLow) { '#FF5A4D' } elseif ($p -le [int]$cfg.batWarn) { '#FFB547' } else { '#47C97A' })
+    Set-CardWarn $BatCard (Get-BatWarn $p ($charging -or $ps.PowerLineStatus -eq 'Online'))
     $BatBolt.Visibility = $(if ($ps.PowerLineStatus -eq 'Online' -or $charging) { 'Visible' } else { 'Collapsed' })
     $BatText.Text = if ($charging) { 'Заряджається' }
     elseif ($ps.PowerLineStatus -eq 'Online') { 'Від мережі' }
@@ -613,11 +628,11 @@ function Update-Drives {
     $ext = Get-ExternalLetters (($all | ForEach-Object { $_.Name }) -join ',')
     $Drives.Children.Clear(); $script:leds.Clear()
     Update-DiskInstances (($all | ForEach-Object { $_.Name }) -join ',')
-    $ledMode = Get-LedMode; $listMode = ([string]$cfg.drivesShow).ToLower()
+    $ledMode = Get-LedMode; $listMode = ([string]$cfg.drivesShow).ToLower(); $maxUsed = 0.0
     foreach ($d in $all) {
         if (-not $d.IsReady -or $d.DriveType -notin 'Fixed', 'Removable') { continue }
         if ($listMode -eq 'removable' -and -not ($d.DriveType -eq 'Removable' -or $ext.ContainsKey($d.Name))) { continue }
-        $used = 1 - $d.AvailableFreeSpace / $d.TotalSize
+        $used = 1 - $d.AvailableFreeSpace / $d.TotalSize; if ($used -gt $maxUsed) { $maxUsed = $used }
         $name = if ($d.VolumeLabel) { $d.VolumeLabel } else { 'Диск' }
         $sp = [StackPanel]::new(); $sp.Margin = $(if ($isH) { '0,2,10,2' } else { '0,3,0,3' })
         $row = [Grid]::new()
@@ -666,6 +681,7 @@ function Update-Drives {
         $sp.Children.Add($row) | Out-Null; $sp.Children.Add($bar) | Out-Null
         $Drives.Children.Add($sp) | Out-Null
     }
+    Set-CardWarn $DrivesCard $(if ($maxUsed -ge 0.97) { 2 } elseif ($maxUsed -ge 0.90) { 1 } else { 0 })
     if ($Drives.Children.Count -eq 0) { $n = TB 'Змінних дисків немає' 10 'Normal' '#9FB2C4' 'Center'; $n.Margin = '0,4,0,4'; $Drives.Children.Add($n) | Out-Null }
 }
 
@@ -978,6 +994,7 @@ function Update-Light {
     $stText = @{ on = 'Світло є'; off = 'Світла немає'; mb = 'Можливе відключення' }
     if (-not $today) {
         foreach ($sg in $script:lightSegs) { $sg.Fill = Br $lightColor.na; $sg.Opacity = 1 }
+        Set-CardWarn $LightCard $(if ($real -and $real.state -eq 'off') { 2 } elseif ($real -and $real.state -eq 'mb') { 1 } else { 0 })
         if ($real) {
             $c = $lightColor[$real.state]; $LightState.Text = $stText[$real.state]; $LightState.Foreground = Br $c
             $LightBig.FontSize = 15; $LightBig.Text = "з $($real.since)"; $LightBig.Foreground = Br '#F2F5F8'; $LightNext.Text = ''
@@ -993,6 +1010,7 @@ function Update-Light {
     $all = if ($tom) { @($today) + @($tom) } else { @($today) }
     $idx = [int][Math]::Floor($now.TimeOfDay.TotalMinutes / 30); $cur = $today[$idx]
     $es = if ($real) { $real.state } else { $cur }
+    Set-CardWarn $LightCard $(if ($es -eq 'off') { 2 } elseif ($es -eq 'mb') { 1 } else { 0 })
     $big = ''; $small = ''; $endI = -1
     if ($es -eq 'on') {
         # до початку найближчого відключення (якщо зараз за графіком відключення, то наступного блоку)

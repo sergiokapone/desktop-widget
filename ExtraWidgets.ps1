@@ -55,11 +55,11 @@ $script:extraHandlers['alert'] = {
     $ch = [datetime]::ParseExact([string]$st.Value.changed, 'yyyy-MM-dd HH:mm:ss', $invc)
     $sp = Format-Span (((Get-Date) - $ch).TotalMinutes); if (-not $sp) { $sp = '' }
     if ($on) {
-        $alState.Text = 'ПОВІТРЯНА ТРИВОГА'; $alState.Foreground = Br '#FF6A5C'; $card.Background = Br '#C0551515'
+        $alState.Text = 'ПОВІТРЯНА ТРИВОГА'; $alState.Foreground = Br '#FF6A5C'; $card.Background = Br '#C0551515'; Set-CardWarn $card 2
         $alSince.Text = "з $($ch.ToString('HH:mm'))" + $(if ($sp) { " · $sp" } else { '' })
     }
     else {
-        $alState.Text = 'Тривоги немає'; $alState.Foreground = Br '#47C97A'; $card.ClearValue([Border]::BackgroundProperty)
+        $alState.Text = 'Тривоги немає'; $alState.Foreground = Br '#47C97A'; $card.ClearValue([Border]::BackgroundProperty); Set-CardWarn $card 0
         $alSince.Text = "оновлено $((Get-Date).ToString('HH:mm'))"   # поле changed для стану без тривоги в цьому API - лише час кешу
     }
     if ($null -ne $script:alertPrev -and $script:alertPrev -ne $on -and $script:ni) {
@@ -315,7 +315,7 @@ function Update-PhoneCard([string]$key, [string]$t) {
     if ($t -notmatch 'level:\s*(\d+)') {
         $ph.pct.Text = '--'; $ph.txt.Text = 'Не підключено'; $ph.fill.Width = 1; $ph.bolt.Visibility = 'Collapsed'
         if ($ph.ip) { $script:extraNext[$key] = (Get-Date).AddMinutes(5) }
-        Set-PhoneVisible $key $false; return
+        Set-CardWarn $script:extraCards[$key][1] 0; Set-PhoneVisible $key $false; return
     }
     Set-PhoneVisible $key $true
     $lv = [int]$Matches[1]
@@ -324,6 +324,7 @@ function Update-PhoneCard([string]$key, [string]$t) {
     $plug = ($t -match '(AC|USB|Wireless) powered:\s*true')
     $chg = ($stc -eq 2 -or $plug)
     $tp = $(if ($t -match 'temperature:\s*(\d+)') { [int]$Matches[1] / 10 } else { $null })
+    Set-CardWarn $script:extraCards[$key][1] (Get-BatWarn $lv $chg)
     $ph.pct.Text = "$lv%"
     $ph.bolt.Visibility = $(if ($chg) { 'Visible' } else { 'Collapsed' })
     $ph.fill.Width = [Math]::Max(1, 31 * $lv / 100)
