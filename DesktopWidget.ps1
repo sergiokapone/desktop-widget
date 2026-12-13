@@ -96,6 +96,41 @@ public static class DW {
 }
 '@
 
+# безпечне вилучення зовнішніх дисків, які Windows бачить як фіксовані (USB SSD/HDD): оболонка для них не має команди Eject
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class PnpEject {
+  [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Locate_DevNodeW(out uint dev, string id, uint flags);
+  [DllImport("cfgmgr32.dll")] static extern int CM_Get_Parent(out uint parent, uint dev, uint flags);
+  [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_DevNode_Registry_PropertyW(uint dev, uint prop, out uint regType, out uint buf, ref uint len, uint flags);
+  [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Request_Device_EjectW(uint dev, out int vetoType, StringBuilder vetoName, int len, uint flags);
+  // повертає "" при успіху, інакше опис перешкоди
+  public static string Eject(string pnpId) {
+    uint dev;
+    if (CM_Locate_DevNodeW(out dev, pnpId, 0) != 0) return "пристрій не знайдено";
+    for (int i = 0; i < 8; i++) {
+      uint t, caps = 0, len = 4;
+      if (CM_Get_DevNode_Registry_PropertyW(dev, 0x10, out t, out caps, ref len, 0) == 0 && (caps & 0x4) != 0) {
+        int vt; var sb = new StringBuilder(260);
+        int r = CM_Request_Device_EjectW(dev, out vt, sb, 260, 0);
+        if (r == 0) return "";
+        return sb.Length > 0 ? ("зайнятий: " + sb.ToString()) : ("відмова, код " + r);
+      }
+      uint par; if (CM_Get_Parent(out par, dev, 0) != 0) break; dev = par;
+    }
+    return "для цього диска немає безпечного вилучення";
+  }
+}
+'@
+function Invoke-SafeEject([string]$root) {
+    $letter = $root.Substring(0, 2)
+    $ld = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$letter'"
+    if ($ld.DriveType -eq 2) { (New-Object -ComObject Shell.Application).Namespace(17).ParseName($root).InvokeVerb('Eject'); return '' }
+    $dk = Get-CimInstance -Query "ASSOCIATORS OF {Win32_LogicalDisk.DeviceID='$letter'} WHERE AssocClass=Win32_LogicalDiskToPartition" | ForEach-Object { Get-CimInstance -Query "ASSOCIATORS OF {Win32_DiskPartition.DeviceID='$($_.DeviceID)'} WHERE AssocClass=Win32_DiskDriveToDiskPartition" } | Select-Object -First 1
+    if (-not $dk) { return 'не знайдено фізичний диск' }
+    [PnpEject]::Eject([string]$dk.PNPDeviceID)
+}
+
 # ---------- допоміжні ----------
 $uk = [System.Globalization.CultureInfo]::GetCultureInfo('uk-UA')
 function Br([string]$hex) { [SolidColorBrush]::new([Color][ColorConverter]::ConvertFromString($hex)) }
@@ -584,9 +619,9 @@ function Update-Drives {
                     param($s, $e)
                     $e.Handled = $true
                     try {
-                        $sh = New-Object -ComObject Shell.Application
-                        $sh.Namespace(17).ParseName($s.Tag).InvokeVerb('Eject')
-                        Log "eject $($s.Tag)"
+                        $er = Invoke-SafeEject ([string]$s.Tag)
+                        Log "eject $($s.Tag): $(if ($er) { $er } else { 'ok' })"
+                        if ($script:ni) { try { $script:ni.ShowBalloonTip(4000, $(if ($er) { 'Диск не вилучено' } else { 'Диск можна витягти' }), "$($s.Tag) $er", $(if ($er) { 'Warning' } else { 'Info' })) } catch { } }
                     }
                     catch { Log "eject fail: $($_.Exception.Message)" }
                     $script:tick = 4  # оновити список дисків за кілька секунд
