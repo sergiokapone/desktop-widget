@@ -1354,26 +1354,36 @@ foreach ($opt in @(@('all', 'Усі диски'), @('removable', 'Лише зм�
     [void]$ledMenu.DropDownItems.Add($si); $ledSubs[$opt[0]] = $si
 }
 $script:ledSubs = $ledSubs
-$showMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Показувати віджети')
-foreach ($k in $script:cardMap.Keys) {
-    $si = [System.Windows.Forms.ToolStripMenuItem]::new($script:cardMap[$k][0]); $si.Tag = $k; $si.CheckOnClick = $true; $si.Checked = (Test-Show $k)
-    $si.add_Click({ param($s, $e)
-            $k = [string]$s.Tag
-            $sh = [ordered]@{}; foreach ($kk in $script:cardMap.Keys) { $sh[$kk] = (Test-Show $kk) }
-            $sh[$k] = [bool]$s.Checked; $cfg['show'] = $sh; Save-Cfg
-            $script:cardMap[$k][1].Visibility = $(if ($s.Checked) { 'Visible' } else { 'Collapsed' })
-            if ($s.Checked) {
-                switch ($k) { 'weather' { $script:wxNext = Get-Date } 'light' { $script:lightFetchAt = Get-Date; Update-Light } 'battery' { Update-Battery } 'gauges' { Update-Stats } }
-                if ($script:extraNext.ContainsKey($k)) { $script:extraNext[$k] = Get-Date }
-            }
-            $win.UpdateLayout(); Update-Fit; Update-Mirrors
-        })
-    [void]$showMenu.DropDownItems.Add($si)
+# клік по картці: вмикає/вимикає її (галочка), підменю - порядок і колонка
+$showHandler = { param($s, $e)
+    $k = [string]$s.Tag
+    $sh = [ordered]@{}; foreach ($kk in $script:cardMap.Keys) { $sh[$kk] = (Test-Show $kk) }
+    $sh[$k] = [bool]$s.Checked; $cfg['show'] = $sh; Save-Cfg
+    $script:cardMap[$k][1].Visibility = $(if ($s.Checked) { 'Visible' } else { 'Collapsed' })
+    if ($s.Checked) {
+        switch ($k) { 'weather' { $script:wxNext = Get-Date } 'light' { $script:lightFetchAt = Get-Date; Update-Light } 'battery' { Update-Battery } 'gauges' { Update-Stats } }
+        if ($script:extraNext.ContainsKey($k)) { $script:extraNext[$k] = Get-Date }
+    }
+    $win.UpdateLayout(); Update-Fit; Update-Mirrors
 }
-$ordMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Порядок і колонка')
-$script:sideItems = @{}
+$ordMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Віджети')
+$script:sideItems = @{}; $script:ordItems = @{}
+function Update-OrdMenu($reopen) {
+    # порядок пунктів як на екрані: спершу головна (права колонка / верхній ряд), лінія, потім другорядна (ліва / нижній ряд)
+    $dd = $ordMenu.DropDownItems
+    while ($dd.Count -gt 0) { $dd.RemoveAt($dd.Count - 1) }
+    $cols = @('c1', 'c2')
+    $all = @($script:order) + @($script:cardMap.Keys | Where-Object { $script:order -notcontains $_ })
+    $n = 0
+    foreach ($cc in $cols) {
+        $part = @($all | Where-Object { $script:ordItems.ContainsKey($_) -and (Get-CardCol $_) -eq $cc })
+        if ($part.Count -gt 0 -and $n -gt 0) { [void]$dd.Add([System.Windows.Forms.ToolStripSeparator]::new()) }
+        foreach ($k2 in $part) { [void]$dd.Add($script:ordItems[$k2]); $n++ }
+    }
+    if ($reopen -and $script:ordItems.ContainsKey($reopen)) { $script:ordItems[$reopen].ShowDropDown() }
+}
 foreach ($k in $script:cardMap.Keys) {
-    $oi = [System.Windows.Forms.ToolStripMenuItem]::new($script:cardMap[$k][0])
+    $oi = [System.Windows.Forms.ToolStripMenuItem]::new($script:cardMap[$k][0]); $oi.Tag = $k; $script:ordItems[$k] = $oi
     foreach ($dir in @(@(-1, [string][char]0x25B2 + ' Вище'), @(1, [string][char]0x25BC + ' Нижче'))) {
         $di = [System.Windows.Forms.ToolStripMenuItem]::new($dir[1]); $di.Tag = "$k|$($dir[0])"
         $di.add_Click({ param($s, $e)
@@ -1382,7 +1392,7 @@ foreach ($k in $script:cardMap.Keys) {
                 if ($j -lt 0 -or $j -ge $script:order.Count) { return }
                 $script:order.RemoveAt($i); $script:order.Insert($j, $kk)
                 $cfg['order'] = @($script:order); Save-Cfg
-                Set-CardOrder; $win.UpdateLayout(); Update-Fit; Update-Mirrors
+                Set-CardOrder; $win.UpdateLayout(); Update-Fit; Update-Mirrors; Update-OrdMenu $kk
             })
         [void]$oi.DropDownItems.Add($di)
     }
@@ -1401,14 +1411,15 @@ foreach ($k in $script:cardMap.Keys) {
                     foreach ($q in $script:sideItems.Keys) { $it = $script:sideItems[$q]; $it.Checked = ((Get-CardCol ($q.Split('|')[0])) -eq $(if ($q.Split('|')[1] -eq 'left') { 'c2' } else { 'c1' })) }
                     $hasLeft = $false; foreach ($q in $script:cardMap.Keys) { if ((Get-CardCol $q) -eq 'c2' -and $script:cardMap[$q][1].Visibility -eq 'Visible') { $hasLeft = $true; break } }
                     if ($hadLeft -ne $hasLeft) { Restart-Widget; return }
-                    Set-CardOrder; $win.UpdateLayout(); Update-Fit; Update-Mirrors
+                    Set-CardOrder; $win.UpdateLayout(); Update-Fit; Update-Mirrors; Update-OrdMenu $kk
                 })
             $script:sideItems["$k|$($sd[0])"] = $si2
             [void]$oi.DropDownItems.Add($si2)
         }
     }
-    [void]$ordMenu.DropDownItems.Add($oi)
 }
+Update-OrdMenu $null
+foreach ($oi3 in $script:ordItems.Values) { $oi3.CheckOnClick = $true; $oi3.Checked = (Test-Show ([string]$oi3.Tag)); $oi3.add_Click($showHandler) }
 $lockItem = [System.Windows.Forms.ToolStripMenuItem]::new('Заблокувати позицію'); $lockItem.CheckOnClick = $true; $lockItem.Checked = [bool]$cfg.locked
 $lockItem.ToolTipText = 'Вимкнути перетягування віджета мишею'
 $lockItem.add_Click({ $cfg['locked'] = [bool]$lockItem.Checked; Save-Cfg })
@@ -1438,7 +1449,7 @@ foreach ($mo in @(@('vertical', 'Вертикальний'), @('horizontal', 'Г
     [void]$modeMenu.DropDownItems.Add($mi)
 }
 $viewMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Вигляд')
-[void]$viewMenu.DropDownItems.Add($modeMenu); [void]$viewMenu.DropDownItems.Add($showMenu); [void]$viewMenu.DropDownItems.Add($ordMenu)
+[void]$viewMenu.DropDownItems.Add($modeMenu); [void]$viewMenu.DropDownItems.Add($ordMenu)
 if ($monMenu) { [void]$viewMenu.DropDownItems.Add($monMenu) }
 $diskMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Диски')
 [void]$diskMenu.DropDownItems.Add($listMenu); [void]$diskMenu.DropDownItems.Add($ledMenu)
@@ -1447,6 +1458,52 @@ $exitItem = [System.Windows.Forms.ToolStripMenuItem]::new('Вийти'); $exitIt
 $menu.ShowItemToolTips = $true
 foreach ($mit in @($viewMenu, $diskMenu, $lockItem, [System.Windows.Forms.ToolStripSeparator]::new(), $cfgItem, $restItem, [System.Windows.Forms.ToolStripSeparator]::new(), $exitItem)) { [void]$menu.Items.Add($mit) }
 [void]$menu.Items.Insert(1, [System.Windows.Forms.ToolStripSeparator]::new())
+# значки біля карток у меню
+$script:iconMap = @{ clock = '🕒'; light = '💡'; weather = '⛅'; calendar = '📅'; date = '📜'; battery = '🔋'; gauges = '📊'; drives = '💾'
+    alert = '🚨'; air = '🍃'; rates = '💰'; net = '🌐'; moon = '🌙'; phone = '📱'; space = '☀'; procs = '⚙'; hist = '🔬' }
+function New-MenuIcon([string]$ch) {
+    # кольорові значки Twemoji з папки icons (CC-BY 4.0); якщо файлу нема - чорно-біле емодзі через WPF
+    $png = Join-Path (Join-Path $PSScriptRoot 'icons') ([char]::ConvertToUtf32($ch, 0).ToString('x') + '.png')
+    if (Test-Path -LiteralPath $png) {
+        try {
+            $src = [System.Drawing.Bitmap]::new([System.IO.MemoryStream]::new([System.IO.File]::ReadAllBytes($png)))
+            $dst = [System.Drawing.Bitmap]::new(16, 16); $gr = [System.Drawing.Graphics]::FromImage($dst)
+            $gr.InterpolationMode = 'HighQualityBicubic'; $gr.SmoothingMode = 'HighQuality'; $gr.DrawImage($src, 0, 0, 16, 16); $gr.Dispose(); $src.Dispose()
+            return $dst
+        }
+        catch { }
+    }
+    $tb = [System.Windows.Controls.TextBlock]::new(); $tb.Text = $ch; $tb.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe UI Emoji'); $tb.FontSize = 13
+    $tb.Foreground = [Brushes]::Black; $tb.Width = 18; $tb.Height = 18; $tb.TextAlignment = 'Center'
+    $tb.Measure([Size]::new(18, 18)); $tb.Arrange([Rect]::new(0, 0, 18, 18)); $tb.UpdateLayout()
+    $rtb = [System.Windows.Media.Imaging.RenderTargetBitmap]::new(18, 18, 96, 96, [System.Windows.Media.PixelFormats]::Pbgra32); $rtb.Render($tb)
+    $enc = [System.Windows.Media.Imaging.PngBitmapEncoder]::new(); $enc.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($rtb))
+    $ms = [System.IO.MemoryStream]::new(); $enc.Save($ms); $ms.Position = 0
+    return [System.Drawing.Bitmap]::new($ms)
+}
+try {
+    $icoCache = @{}
+    $keys = @($script:cardMap.Keys)
+    $setIco = {
+        param($item, $k)
+        $g = $script:iconMap[$k]; if (-not $g) { $g = $script:iconMap[($k -replace '\d+$', '')] }
+        if (-not $g) { return }
+        if (-not $icoCache.ContainsKey($g)) { $icoCache[$g] = New-MenuIcon $g }
+        $item.Image = $icoCache[$g]
+    }
+    foreach ($ok in $script:ordItems.Keys) { & $setIco $script:ordItems[$ok] $ok }
+}
+catch { Log "menu icons: $($_.Exception.Message)" }
+# кроки Вище/Нижче, колонка й галочки «Показувати віджети» не закривають меню: можна клацати кілька разів поспіль
+$script:keepUntil = [datetime]::MinValue
+$keepHandler = { $script:keepUntil = (Get-Date).AddMilliseconds(400) }
+$closingHandler = { param($s, $e) if ($e.CloseReason -eq 'ItemClicked' -and (Get-Date) -lt $script:keepUntil) { $e.Cancel = $true } }
+$keepDrops = @($menu, $viewMenu.DropDown, $ordMenu.DropDown)
+foreach ($oi2 in $script:ordItems.Values) {
+    $keepDrops += $oi2.DropDown; $oi2.add_MouseDown($keepHandler)
+    foreach ($ki in $oi2.DropDownItems) { if ($ki -is [System.Windows.Forms.ToolStripMenuItem]) { $ki.add_MouseDown($keepHandler) } }
+}
+foreach ($kd in $keepDrops) { $kd.add_Closing($closingHandler) }
 $ni.ContextMenuStrip = $menu
 
 # ---------- старт ----------
