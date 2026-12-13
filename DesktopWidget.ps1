@@ -1138,7 +1138,7 @@ $menu.Items.Add('Оновити погоду').add_Click({ $script:wxNext = Get-
 $menu.Items.Add('Відкрити config.json').add_Click({ Start-Process notepad.exe $cfgPath }) | Out-Null
 function Restart-Widget {
     $script:mutex.ReleaseMutex(); $ni.Visible = $false
-    Start-Process (Get-Process -Id $PID).Path -ArgumentList '-STA', '-NoProfile', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`""
+    Start-Process (Get-Process -Id $PID).Path -ArgumentList '-STA', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`""
     [Application]::Current.Shutdown()
 }
 if ([System.Windows.Forms.Screen]::AllScreens.Count -gt 1) {
