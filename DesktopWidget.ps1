@@ -41,11 +41,11 @@ if (Test-Path $cfgPath) {
     $u = Get-Content $cfgPath -Raw -Encoding utf8 | ConvertFrom-Json
     foreach ($p in $u.PSObject.Properties) { $cfg[$p.Name] = $p.Value }
 }
-else { $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8 }
+else { $cfg | ConvertTo-Json -Depth 6 | Set-Content $cfgPath -Encoding utf8 }
 
 # які віджети показувати (відсутній ключ = показувати)
 function Test-Show([string]$n) { $s = $cfg['show']; if ($null -eq $s) { return $true }; $v = $s.$n; if ($null -eq $v) { $true } else { [bool]$v } }
-function Save-Cfg { $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8; $script:cfgStamp = (Get-Item $cfgPath).LastWriteTimeUtc }
+function Save-Cfg { $cfg | ConvertTo-Json -Depth 6 | Set-Content $cfgPath -Encoding utf8; $script:cfgStamp = (Get-Item $cfgPath).LastWriteTimeUtc }
 $script:cfgStamp = (Get-Item $cfgPath).LastWriteTimeUtc
 # змінили "city" у config.json -> знаходимо координати (Open-Meteo geocoding, надсилається лише назва міста)
 if ($cfg.city -ne $cfg['geoCity']) {
@@ -303,18 +303,32 @@ $script:cardMap = [ordered]@{ clock = @('Годинник', $ClockCard); light =
     battery = @('Батарея', $BatCard); gauges = @('Процесор і RAM', $GaugesCard); drives = @('Диски', $DrivesCard) }
 foreach ($k in $script:extraCards.Keys) { $script:cardMap[$k] = @($script:extraCards[$k][0], $script:extraCards[$k][1]) }
 foreach ($k in $script:cardMap.Keys) { if (-not (Test-Show $k)) { $script:cardMap[$k][1].Visibility = 'Collapsed' } }
-# порядок карток: config.json "order" (список ключів), решта - за замовчуванням у кінці
-$script:order = [System.Collections.ArrayList]::new()
-foreach ($k in @($cfg['order'])) { if ($k -and $script:cardMap.Contains([string]$k) -and -not $script:order.Contains([string]$k)) { [void]$script:order.Add([string]$k) } }
+# порядок і колонки: у config.json ключ "placement": {"right": [...], "left": [...]} (картки зверху вниз у кожній колонці;
+# у горизонтальному режимі right = верхній ряд, left = нижній). Старі ключі order/side читаються й переписуються в placement.
+$script:order = [System.Collections.ArrayList]::new(); $script:sideMap = @{}
+$pl = $cfg['placement']
+if ($pl) {
+    foreach ($sd in 'right', 'left') { foreach ($k in @($pl.$sd)) { if ($k -and $script:cardMap.Contains([string]$k) -and -not $script:order.Contains([string]$k)) { [void]$script:order.Add([string]$k); $script:sideMap[[string]$k] = $sd } } }
+}
+else {
+    foreach ($k in @($cfg['order'])) { if ($k -and $script:cardMap.Contains([string]$k) -and -not $script:order.Contains([string]$k)) { [void]$script:order.Add([string]$k) } }
+    $oldSide = $cfg['side']; if ($oldSide) { foreach ($k in $script:cardMap.Keys) { $v = [string]$oldSide.$k; if ($v -eq 'left' -or $v -eq 'right') { $script:sideMap[$k] = $v } } }
+}
 foreach ($k in $script:cardMap.Keys) { if (-not $script:order.Contains($k)) { [void]$script:order.Add($k) } }
-# нові віджети: ліва колонка (у горизонтальному режимі - у загальному потоці)
-# колонка картки: config.json "side" (ключ -> left/right); без запису - додаткові картки ліворуч, решта праворуч
 function Get-CardCol([string]$k) {
-    $sd = $cfg['side']; $v = $(if ($sd) { [string]$sd.$k } else { '' })
+    $v = [string]$script:sideMap[$k]
     if ($v -eq 'left') { return 'c2' }
     if ($v -eq 'right') { return 'c1' }
     if ($script:extraCards.Contains($k)) { 'c2' } else { 'c1' }
 }
+# записати порядок і колонки в config.json (після змін з меню й при старті)
+function Save-Placement {
+    $r = [System.Collections.ArrayList]::new(); $l = [System.Collections.ArrayList]::new()
+    foreach ($k in $script:order) { if ((Get-CardCol $k) -eq 'c2') { [void]$l.Add($k) } else { [void]$r.Add($k) } }
+    $cfg['placement'] = [ordered]@{ right = @($r); left = @($l) }
+    $cfg.Remove('order'); $cfg.Remove('side'); Save-Cfg
+}
+Save-Placement
 function Set-CardOrder {
     foreach ($k in $script:order) {
         $c = $script:cardMap[$k][1]; $tgt = $(if ((Get-CardCol $k) -eq 'c2') { $Stack2 } else { $Stack })
@@ -1391,7 +1405,7 @@ foreach ($k in $script:cardMap.Keys) {
                 while ($j -ge 0 -and $j -lt $script:order.Count -and (Get-CardCol $script:order[$j]) -ne (Get-CardCol $kk)) { $j += [int]$dd }
                 if ($j -lt 0 -or $j -ge $script:order.Count) { return }
                 $script:order.RemoveAt($i); $script:order.Insert($j, $kk)
-                $cfg['order'] = @($script:order); Save-Cfg
+                Save-Placement
                 Set-CardOrder; $win.UpdateLayout(); Update-Fit; Update-Mirrors; Update-OrdMenu $kk
             })
         [void]$oi.DropDownItems.Add($di)
@@ -1406,8 +1420,8 @@ foreach ($k in $script:cardMap.Keys) {
                     $want = $(if ($sv -eq 'left') { 'c2' } else { 'c1' })
                     if ((Get-CardCol $kk) -eq $want) { return }
                     $hadLeft = $false; foreach ($q in $script:cardMap.Keys) { if ((Get-CardCol $q) -eq 'c2' -and $script:cardMap[$q][1].Visibility -eq 'Visible') { $hadLeft = $true; break } }
-                    $sdm = [ordered]@{}; foreach ($q in $script:cardMap.Keys) { $sdm[$q] = $(if ((Get-CardCol $q) -eq 'c2') { 'left' } else { 'right' }) }
-                    $sdm[$kk] = $sv; $cfg['side'] = $sdm; Save-Cfg
+                    foreach ($q in $script:cardMap.Keys) { $script:sideMap[$q] = $(if ((Get-CardCol $q) -eq 'c2') { 'left' } else { 'right' }) }
+                    $script:sideMap[$kk] = $sv; Save-Placement
                     foreach ($q in $script:sideItems.Keys) { $it = $script:sideItems[$q]; $it.Checked = ((Get-CardCol ($q.Split('|')[0])) -eq $(if ($q.Split('|')[1] -eq 'left') { 'c2' } else { 'c1' })) }
                     $hasLeft = $false; foreach ($q in $script:cardMap.Keys) { if ((Get-CardCol $q) -eq 'c2' -and $script:cardMap[$q][1].Visibility -eq 'Visible') { $hasLeft = $true; break } }
                     if ($hadLeft -ne $hasLeft) { Restart-Widget; return }
