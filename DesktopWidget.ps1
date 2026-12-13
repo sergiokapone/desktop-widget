@@ -1117,16 +1117,13 @@ function Update-Mirrors {
     }
     catch { Log "mirror: $($_.Exception.Message)" }
 }
-function Move-ToOtherMonitor {
-    $all = [System.Windows.Forms.Screen]::AllScreens
-    if ($all.Count -lt 2) { return }
+function Move-ToMonitor($target) {
     $cur = [System.Windows.Forms.Screen]::FromHandle($script:hwnd)
-    $i = 0; for ($k = 0; $k -lt $all.Count; $k++) { if ($all[$k].DeviceName -eq $cur.DeviceName) { $i = $k } }
-    $next = $all[($i + 1) % $all.Count]
+    if ($target.DeviceName -eq $cur.DeviceName) { return }
     $dpi = [VisualTreeHelper]::GetDpi($win).DpiScaleX
     $cfg['left'] = [int][Math]::Round((($win.Left * $dpi) - $cur.WorkingArea.Left) / $dpi)
     $cfg['top'] = [int][Math]::Round((($win.Top * $dpi) - $cur.WorkingArea.Top) / $dpi)
-    $cfg['monitor'] = $next.DeviceName
+    $cfg['monitor'] = $target.DeviceName
     Save-Cfg; Restart-Widget
 }
 
@@ -1305,20 +1302,43 @@ $menu.Items.Add('Оновити все').add_Click({
         foreach ($fn in 'Update-Light', 'Update-Battery', 'Update-Stats', 'Update-Drives', 'Update-Calendar') { try { & $fn } catch { Log "refresh ${fn}: $($_.Exception.Message)" } }
         Log 'refresh all'
     }) | Out-Null
-$menu.Items.Add('Відкрити config.json').add_Click({ Start-Process notepad.exe $cfgPath }) | Out-Null
+$cfgItem = [System.Windows.Forms.ToolStripMenuItem]::new('Відкрити config.json'); $cfgItem.add_Click({ Start-Process notepad.exe $cfgPath })
 function Restart-Widget {
     $script:mutex.ReleaseMutex(); $ni.Visible = $false
     Start-Process (Get-Process -Id $PID).Path -ArgumentList '-STA', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`""
     [Application]::Current.Shutdown()
 }
-if ([System.Windows.Forms.Screen]::AllScreens.Count -gt 1) {
-    $mvItem = [System.Windows.Forms.ToolStripMenuItem]::new('Перекинути на інший монітор')
-    $mvItem.add_Click({ Move-ToOtherMonitor }); [void]$menu.Items.Add($mvItem)
-    $mirItem = [System.Windows.Forms.ToolStripMenuItem]::new('Дублювати на інших моніторах')
-    $mirItem.CheckOnClick = $true; $mirItem.Checked = [bool]$cfg.mirror
-    $mirItem.add_Click({ $cfg['mirror'] = $mirItem.Checked; Save-Cfg; Update-Mirrors }); [void]$menu.Items.Add($mirItem)
-}
-$listMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Показувати диски')
+$script:allScr = @([System.Windows.Forms.Screen]::AllScreens)
+if ($script:allScr.Count -gt 1) {
+    $monMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Монітор')
+    $monSubs = [System.Collections.ArrayList]::new()
+    $dupItem = [System.Windows.Forms.ToolStripMenuItem]::new('Дублювати'); $dupItem.Tag = ''
+    [void]$monMenu.DropDownItems.Add($dupItem); [void]$monSubs.Add($dupItem)
+    $curDev = [string]$cfg['monitor']; if (-not ($script:allScr | Where-Object { $_.DeviceName -eq $curDev })) { $curDev = [System.Windows.Forms.Screen]::PrimaryScreen.DeviceName }
+    $names = @('Основний', 'Другий', 'Третій', 'Четвертий')
+    $ordered = @($script:allScr | Where-Object { $_.Primary }) + @($script:allScr | Where-Object { -not $_.Primary })
+    for ($k = 0; $k -lt $ordered.Count; $k++) {
+        $mi = [System.Windows.Forms.ToolStripMenuItem]::new($(if ($k -lt $names.Count) { $names[$k] } else { "Монітор $($k + 1)" }))
+        $mi.Tag = $ordered[$k].DeviceName
+        [void]$monMenu.DropDownItems.Add($mi); [void]$monSubs.Add($mi)
+    }
+    $script:monSubs = $monSubs
+    foreach ($mi in $monSubs) {
+        $mi.Checked = $(if ($cfg.mirror) { $mi.Tag -eq '' } else { $mi.Tag -eq $curDev })
+        $mi.add_Click({ param($s, $e)
+            $dev = [string]$s.Tag
+            if ($dev -eq '') { $cfg['mirror'] = $true; Save-Cfg; Update-Mirrors }
+            else {
+                $cfg['mirror'] = $false; Save-Cfg
+                $tg = $script:allScr | Where-Object { $_.DeviceName -eq $dev } | Select-Object -First 1
+                if ($tg) { Move-ToMonitor $tg }
+                Update-Mirrors
+            }
+            foreach ($x in $script:monSubs) { $x.Checked = ($x.Tag -eq $s.Tag) }
+        })
+    }
+    }
+$listMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Які диски показувати')
 $listSubs = @{}
 foreach ($opt in @(@('all', 'Усі диски'), @('removable', 'Лише змінні (USB, SD)'))) {
     $si = [System.Windows.Forms.ToolStripMenuItem]::new($opt[1]); $si.Tag = $opt[0]; $si.Checked = (([string]$cfg.drivesShow).ToLower() -eq $opt[0]) -or ($opt[0] -eq 'all' -and ([string]$cfg.drivesShow).ToLower() -ne 'removable')
@@ -1326,8 +1346,7 @@ foreach ($opt in @(@('all', 'Усі диски'), @('removable', 'Лише зм�
     [void]$listMenu.DropDownItems.Add($si); $listSubs[$opt[0]] = $si
 }
 $script:listSubs = $listSubs
-[void]$menu.Items.Add($listMenu)
-$ledMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Лампочки активності дисків')
+$ledMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Лампочки активності')
 $ledSubs = @{}
 foreach ($opt in @(@('all', 'Усі диски'), @('removable', 'Лише змінні (USB, SD)'), @('off', 'Вимкнено'))) {
     $si = [System.Windows.Forms.ToolStripMenuItem]::new($opt[1]); $si.Tag = $opt[0]; $si.Checked = ((Get-LedMode) -eq $opt[0])
@@ -1335,7 +1354,6 @@ foreach ($opt in @(@('all', 'Усі диски'), @('removable', 'Лише зм�
     [void]$ledMenu.DropDownItems.Add($si); $ledSubs[$opt[0]] = $si
 }
 $script:ledSubs = $ledSubs
-[void]$menu.Items.Add($ledMenu)
 $showMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Показувати віджети')
 foreach ($k in $script:cardMap.Keys) {
     $si = [System.Windows.Forms.ToolStripMenuItem]::new($script:cardMap[$k][0]); $si.Tag = $k; $si.CheckOnClick = $true; $si.Checked = (Test-Show $k)
@@ -1352,8 +1370,7 @@ foreach ($k in $script:cardMap.Keys) {
         })
     [void]$showMenu.DropDownItems.Add($si)
 }
-[void]$menu.Items.Add($showMenu)
-$ordMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Розташування віджетів')
+$ordMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Порядок і колонка')
 $script:sideItems = @{}
 foreach ($k in $script:cardMap.Keys) {
     $oi = [System.Windows.Forms.ToolStripMenuItem]::new($script:cardMap[$k][0])
@@ -1391,31 +1408,45 @@ foreach ($k in $script:cardMap.Keys) {
         }
     }
     [void]$ordMenu.DropDownItems.Add($oi)
-}[void]$menu.Items.Add($ordMenu)
-$lockItem = $menu.Items.Add('x')
-function Set-LockText { $lockItem.Text = $(if ([bool]$cfg.locked) { 'Розблокувати позицію (дозволити перетягування)' } else { 'Заблокувати позицію (вимкнути перетягування)' }) }
-Set-LockText
-$lockItem.add_Click({ $cfg['locked'] = -not [bool]$cfg.locked; Save-Cfg; Set-LockText })
-$menu.Items.Add($(if ($isH) { 'Розташування: вертикально' } else { 'Розташування: горизонтально' })).add_Click({
-        # позиція запам'ятовується окремо для кожного режиму (layoutPos), тож перемикання її не губить
-        $curL = $(if ($isH) { 'horizontal' } else { 'vertical' }); $newL = $(if ($isH) { 'vertical' } else { 'horizontal' })
-        $lp = [ordered]@{}; $old = $cfg['layoutPos']
-        if ($old -is [System.Collections.IDictionary]) { foreach ($kk in $old.Keys) { $lp[$kk] = $old[$kk] } } elseif ($old) { foreach ($pp in $old.PSObject.Properties) { $lp[$pp.Name] = $pp.Value } }
-        $lp[$curL] = [ordered]@{ left = $cfg['left']; top = $cfg['top']; monitor = $cfg['monitor'] }
-        $sv = $lp[$newL]
-        $cfg['layout'] = $newL
-        if ($sv -and $null -ne $sv.top) {
-            if ($null -ne $sv.left) { $cfg['left'] = [int]$sv.left } else { $cfg.Remove('left') }
-            $cfg['top'] = [int]$sv.top
-            if ($sv.monitor) { $cfg['monitor'] = [string]$sv.monitor }
-        }
-        else { $cfg.Remove('left'); $cfg['top'] = 8 }
-        $cfg['layoutPos'] = $lp
-        Save-Cfg
-        Restart-Widget
-    }) | Out-Null
-$menu.Items.Add('Перезапустити').add_Click({ Restart-Widget }) | Out-Null
-$menu.Items.Add('Вийти').add_Click({ $ni.Visible = $false; [Application]::Current.Shutdown() }) | Out-Null
+}
+$lockItem = [System.Windows.Forms.ToolStripMenuItem]::new('Заблокувати позицію'); $lockItem.CheckOnClick = $true; $lockItem.Checked = [bool]$cfg.locked
+$lockItem.ToolTipText = 'Вимкнути перетягування віджета мишею'
+$lockItem.add_Click({ $cfg['locked'] = [bool]$lockItem.Checked; Save-Cfg })
+function Switch-Layout {
+    # позиція запам'ятовується окремо для кожного режиму (layoutPos), тож перемикання її не губить
+    $curL = $(if ($isH) { 'horizontal' } else { 'vertical' }); $newL = $(if ($isH) { 'vertical' } else { 'horizontal' })
+    $lp = [ordered]@{}; $old = $cfg['layoutPos']
+    if ($old -is [System.Collections.IDictionary]) { foreach ($kk in $old.Keys) { $lp[$kk] = $old[$kk] } } elseif ($old) { foreach ($pp in $old.PSObject.Properties) { $lp[$pp.Name] = $pp.Value } }
+    $lp[$curL] = [ordered]@{ left = $cfg['left']; top = $cfg['top']; monitor = $cfg['monitor'] }
+    $sv = $lp[$newL]
+    $cfg['layout'] = $newL
+    if ($sv -and $null -ne $sv.top) {
+        if ($null -ne $sv.left) { $cfg['left'] = [int]$sv.left } else { $cfg.Remove('left') }
+        $cfg['top'] = [int]$sv.top
+        if ($sv.monitor) { $cfg['monitor'] = [string]$sv.monitor }
+    }
+    else { $cfg.Remove('left'); $cfg['top'] = 8 }
+    $cfg['layoutPos'] = $lp
+    Save-Cfg
+    Restart-Widget
+}
+$modeMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Режим')
+foreach ($mo in @(@('vertical', 'Вертикальний'), @('horizontal', 'Горизонтальний'))) {
+    $mi = [System.Windows.Forms.ToolStripMenuItem]::new($mo[1]); $mi.Tag = $mo[0]; $mi.Checked = (($mo[0] -eq 'horizontal') -eq [bool]$isH)
+    $mi.ToolTipText = 'Віджет перезапуститься'
+    $mi.add_Click({ param($s, $e) if ((([string]$s.Tag) -eq 'horizontal') -ne [bool]$isH) { Switch-Layout } })
+    [void]$modeMenu.DropDownItems.Add($mi)
+}
+$viewMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Вигляд')
+[void]$viewMenu.DropDownItems.Add($modeMenu); [void]$viewMenu.DropDownItems.Add($showMenu); [void]$viewMenu.DropDownItems.Add($ordMenu)
+if ($monMenu) { [void]$viewMenu.DropDownItems.Add($monMenu) }
+$diskMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Диски')
+[void]$diskMenu.DropDownItems.Add($listMenu); [void]$diskMenu.DropDownItems.Add($ledMenu)
+$restItem = [System.Windows.Forms.ToolStripMenuItem]::new('Перезапустити'); $restItem.add_Click({ Restart-Widget })
+$exitItem = [System.Windows.Forms.ToolStripMenuItem]::new('Вийти'); $exitItem.add_Click({ $ni.Visible = $false; [Application]::Current.Shutdown() })
+$menu.ShowItemToolTips = $true
+foreach ($mit in @($viewMenu, $diskMenu, $lockItem, [System.Windows.Forms.ToolStripSeparator]::new(), $cfgItem, $restItem, [System.Windows.Forms.ToolStripSeparator]::new(), $exitItem)) { [void]$menu.Items.Add($mit) }
+[void]$menu.Items.Insert(1, [System.Windows.Forms.ToolStripSeparator]::new())
 $ni.ContextMenuStrip = $menu
 
 # ---------- старт ----------
