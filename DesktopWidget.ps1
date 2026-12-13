@@ -79,6 +79,22 @@ public static class DW {
   [DllImport("kernel32.dll")] public static extern bool GlobalMemoryStatusEx(ref MEM m);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  // чи є під вікном хоч одне видиме чуже вікно, крім робочого столу (тоді його треба опустити на дно; інакше SetWindowPos лише змушує перемалювати вікно - видно як блимання)
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  public static bool HasVisibleBelow(IntPtr h) {
+    uint me; GetWindowThreadProcessId(h, out me);
+    var sb = new System.Text.StringBuilder(64);
+    for (IntPtr n = GetWindow(h, 2); n != IntPtr.Zero; n = GetWindow(n, 2)) {
+      if (!IsWindowVisible(n)) continue;
+      uint p; GetWindowThreadProcessId(n, out p); if (p == me) continue;          // власні вікна (дублікати)
+      sb.Length = 0; GetClassName(n, sb, 64); string c = sb.ToString();
+      if (c == "WorkerW" || c == "Progman") continue;                              // сам робочий стіл
+      return true;
+    }
+    return false;
+  }
   public static bool DesktopShown() {
     var sb = new System.Text.StringBuilder(64); GetClassName(GetForegroundWindow(), sb, 64);
     string c = sb.ToString(); return c == "WorkerW" || c == "Progman";
@@ -133,7 +149,9 @@ function Invoke-SafeEject([string]$root) {
 
 # ---------- допоміжні ----------
 $uk = [System.Globalization.CultureInfo]::GetCultureInfo('uk-UA')
-function Br([string]$hex) { [SolidColorBrush]::new([Color][ColorConverter]::ConvertFromString($hex)) }
+# пензлі кешуються й заморожуються: на кожне оновлення не створюються нові об'єкти, а WPF малює заморожені швидше
+$script:brCache = @{}
+function Br([string]$hex) { $b = $script:brCache[$hex]; if (-not $b) { $b = [SolidColorBrush]::new([Color][ColorConverter]::ConvertFromString($hex)); $b.Freeze(); $script:brCache[$hex] = $b }; $b }
 function Cap([string]$s) { if ($s.Length) { $s.Substring(0, 1).ToUpper($uk) + $s.Substring(1) } else { $s } }
 function TB($text, $size = 11, $weight = 'Normal', $hex = $null, $align = 'Left') {
     $t = [TextBlock]::new(); $t.Text = $text; $t.FontSize = $size
@@ -626,15 +644,38 @@ function Get-ExternalLetters([string]$sig) {
     }
     $script:extLetters
 }
+$script:drvSig = $null; $script:drvRows = $null
 function Update-Drives {
     $all = [System.IO.DriveInfo]::GetDrives()
-    $ext = Get-ExternalLetters (($all | ForEach-Object { $_.Name }) -join ',')
-    $Drives.Children.Clear(); $script:leds.Clear()
-    Update-DiskInstances (($all | ForEach-Object { $_.Name }) -join ',')
+    $names = ($all | ForEach-Object { $_.Name }) -join ','
+    $ext = Get-ExternalLetters $names
+    Update-DiskInstances $names
     $ledMode = Get-LedMode; $listMode = ([string]$cfg.drivesShow).ToLower(); $maxUsed = 0.0
-    foreach ($d in $all) {
-        if (-not $d.IsReady -or $d.DriveType -notin 'Fixed', 'Removable') { continue }
-        if ($listMode -eq 'removable' -and -not ($d.DriveType -eq 'Removable' -or $ext.ContainsKey($d.Name))) { continue }
+    $vis = @(foreach ($d in $all) {
+            if (-not $d.IsReady -or $d.DriveType -notin 'Fixed', 'Removable') { continue }
+            if ($listMode -eq 'removable' -and -not ($d.DriveType -eq 'Removable' -or $ext.ContainsKey($d.Name))) { continue }
+            $d
+        })
+    # склад дисків той самий: лише оновити числа й смужки (без перебудови елементів - не смикає картку й дублікати)
+    $sig = "$ledMode|$listMode|$($script:diskInstSig)|" + (($vis | ForEach-Object { "$($_.Name)=$($_.VolumeLabel)" }) -join ';')
+    if ($sig -eq $script:drvSig -and $script:drvRows -and $script:drvRows.Count -eq $vis.Count) {
+        for ($i = 0; $i -lt $vis.Count; $i++) {
+            $d = $vis[$i]; $r = $script:drvRows[$i]
+            $used = 1 - $d.AvailableFreeSpace / $d.TotalSize; if ($used -gt $maxUsed) { $maxUsed = $used }
+            $ft = "{0:0} ГБ" -f ($d.AvailableFreeSpace / 1GB); if ($r.free.Text -ne $ft) { $r.free.Text = $ft }
+            $u3 = [Math]::Round($used, 3)
+            if ($r.u -ne $u3) {
+                $r.u = $u3
+                $r.x1.Width = [GridLength]::new([Math]::Max($used, 0.01), 'Star'); $r.x2.Width = [GridLength]::new([Math]::Max(1 - $used, 0.01), 'Star')
+                $r.fill.Background = Br $(if ($used -ge 0.95) { '#FF5A4D' } elseif ($used -ge 0.85) { '#FFB547' } else { '#3FA7FF' })
+            }
+        }
+        Set-CardWarn $DrivesCard $(if ($maxUsed -ge 0.97) { 2 } elseif ($maxUsed -ge 0.90) { 1 } else { 0 })
+        return
+    }
+    $script:drvSig = $sig; $script:drvRows = [System.Collections.ArrayList]::new()
+    $Drives.Children.Clear(); $script:leds.Clear()
+    foreach ($d in $vis) {
         $used = 1 - $d.AvailableFreeSpace / $d.TotalSize; if ($used -gt $maxUsed) { $maxUsed = $used }
         $name = if ($d.VolumeLabel) { $d.VolumeLabel } else { 'Диск' }
         $sp = [StackPanel]::new(); $sp.Margin = $(if ($isH) { '0,2,10,2' } else { '0,3,0,3' })
@@ -683,6 +724,7 @@ function Update-Drives {
         $bar.Children.Add($trk) | Out-Null; $bar.Children.Add($fill) | Out-Null
         $sp.Children.Add($row) | Out-Null; $sp.Children.Add($bar) | Out-Null
         $Drives.Children.Add($sp) | Out-Null
+        [void]$script:drvRows.Add(@{ free = $b; x1 = $x1; x2 = $x2; fill = $fill; u = [Math]::Round($used, 3) })
     }
     Set-CardWarn $DrivesCard $(if ($maxUsed -ge 0.97) { 2 } elseif ($maxUsed -ge 0.90) { 1 } else { 0 })
     if ($Drives.Children.Count -eq 0) { $n = TB 'Змінних дисків немає' 10 'Normal' '#9FB2C4' 'Center'; $n.Margin = '0,4,0,4'; $Drives.Children.Add($n) | Out-Null }
@@ -1107,7 +1149,11 @@ $timer.Add_Tick({
                     foreach ($mh in $script:mirrorHandles) { [void][DW]::SetWindowPos($mh, $za, 0, 0, 0, 0, 0x13) }
                 }
             }
-            if ($script:tick % 10 -eq 0) { Update-Battery; if (-not $cfg.pinToDesktop -and $script:hwnd -and -not $script:deskUp) { [void][DW]::SetWindowPos($script:hwnd, [IntPtr]1, 0, 0, 0, 0, 0x13); foreach ($mh in $script:mirrorHandles) { [void][DW]::SetWindowPos($mh, [IntPtr]1, 0, 0, 0, 0, 0x13) } } }
+            if ($script:tick % 10 -eq 0) {
+                Update-Battery
+                # страховка: віджет має лежати під усіма вікнами; опускаємо лише якщо під ним справді є видиме вікно
+                if (-not $cfg.pinToDesktop -and $script:hwnd -and -not $script:deskUp) { foreach ($zh in @($script:hwnd) + @($script:mirrorHandles)) { if ([DW]::HasVisibleBelow($zh)) { [void][DW]::SetWindowPos($zh, [IntPtr]1, 0, 0, 0, 0, 0x13) } } }
+            }
             if ($script:tick % 5 -eq 0) { Update-Drives }
             if ($now -ge $script:wxNext -and (Test-Show 'weather')) { Update-Weather }
             Update-ExtraTick $now

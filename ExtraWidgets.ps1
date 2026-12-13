@@ -238,7 +238,7 @@ foreach ($cand in @([string]$cfg.adbPath, (Join-Path $root 'platform-tools\adb.e
 if (-not $script:adb) { $gc = Get-Command adb.exe -ErrorAction SilentlyContinue; if ($gc) { $script:adb = $gc.Source } }
 $script:phones = [ordered]@{}
 function Add-PhoneCard([string]$key, [string]$ip, [string]$name, [string]$serial = '') {
-    $bar = [Border]::new(); $bar.Width = 36; $bar.Height = 14; $bar.BorderBrush = Br '#A9B7C6'; $bar.BorderThickness = 1.5; $bar.CornerRadius = 3; $bar.Margin = '0,0,8,0'; $bar.VerticalAlignment = 'Center'
+    $bar = [Border]::new(); $bar.Width = 36; $bar.Height = 14; $bar.BorderBrush = Br '#A9B7C6'; $bar.BorderThickness = 2; $bar.CornerRadius = 3; $bar.Margin = '0,0,8,0'; $bar.VerticalAlignment = 'Center'
     $fill = [Border]::new(); $fill.HorizontalAlignment = 'Left'; $fill.Width = 1; $fill.CornerRadius = 1.5; $fill.Margin = '1'
     $bolt = [Path]::new(); $bolt.Data = [Geometry]::Parse('M 7,0 L 0,9 L 4.5,9 L 3,16 L 11,6 L 6.5,6 L 9,0 Z'); $bolt.Fill = Br '#FFFFFF'; $bolt.Stroke = Br '#1B2733'; $bolt.StrokeThickness = 0.8
     $bolt.StrokeLineJoin = 'Round'; $bolt.Stretch = 'Fill'; $bolt.Width = 8; $bolt.Height = 11; $bolt.HorizontalAlignment = 'Center'; $bolt.VerticalAlignment = 'Center'; $bolt.Visibility = 'Collapsed'
@@ -327,7 +327,7 @@ function Update-PhoneCard([string]$key, [string]$t) {
     Set-CardWarn $script:extraCards[$key][1] (Get-BatWarn $lv $chg)
     $ph.pct.Text = "$lv%"
     $ph.bolt.Visibility = $(if ($chg) { 'Visible' } else { 'Collapsed' })
-    $ph.fill.Width = [Math]::Max(1, 31 * $lv / 100)
+    $ph.fill.Width = [Math]::Max(1, 30 * $lv / 100)   # 30 = 36 - рамка 2+2 - поля 1+1
     $ph.fill.Background = Br $(if ($chg) { '#47A8FF' } elseif ($lv -le [int]$cfg.batLow) { '#FF5A4D' } elseif ($lv -le [int]$cfg.batWarn) { '#FFB547' } else { '#47C97A' })
     # скільки лишилось / до повного заряду, напруга, макс. струм
     $vv = $(if ($t -match '(?m)^\s*voltage:\s*(\d+)') { [double]$Matches[1] / 1000 } else { 0 })
