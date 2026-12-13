@@ -42,7 +42,8 @@
     "net": true,
     "moon": true,
     "phone": true,
-    "quick": true
+    "procs": true,
+    "hist": true
   },
   "lightChannelSeconds": 300,
   "alertRegion": "м. Київ",
@@ -56,23 +57,5 @@
   "pingHost": "1.1.1.1",
   "adbPath": "",
   "phoneName": "",
-  "phoneMinutes": 2,
-  "quick": [
-    {
-      "path": "explorer.exe",
-      "name": "Провідник"
-    },
-    {
-      "path": "taskmgr.exe",
-      "name": "Диспетчер завдань"
-    },
-    {
-      "path": "calc.exe",
-      "name": "Калькулятор"
-    },
-    {
-      "path": "notepad.exe",
-      "name": "Блокнот"
-    }
-  ]
+  "phoneMinutes": 2
 }

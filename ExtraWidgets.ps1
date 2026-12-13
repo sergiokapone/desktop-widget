@@ -1,7 +1,7 @@
 ﻿# ExtraWidgets.ps1 - додаткові віджети (друга колонка зліва). Підключається з DesktopWidget.ps1 (dot-source),
 # тож бачить ті самі змінні ($win, $cfg, $root, $isH) і функції (Br, TB, Log, Format-Span, Test-Show).
 # Віджети: alert (повітряна тривога), air (повітря й УФ), rates (курс НБУ), net (мережа), moon (Місяць і день),
-#          phone (заряд телефона через ADB), quick (швидкий запуск).
+#          phone (заряд телефона через ADB), procs (найважчі процеси), hist (цього дня в історії).
 $script:extraCards = [ordered]@{}     # ключ -> @(назва, картка, заголовок)
 $script:extraNext = @{}               # ключ -> коли наступне завантаження
 $script:extraJobs = @{}
@@ -260,38 +260,77 @@ $script:extraHandlers['phone'] = {
     $phTxt.Text = $(if ($stc -eq 5) { 'Заряджено' } elseif ($stc -eq 2 -or $plug) { 'Заряджається' } else { 'Від батареї' }) + $(if ($null -ne $tp) { " · $(Fmt $tp '0.#')°" } else { '' })
 }
 
-# ---------------- швидкий запуск ----------------
-$qkGrid = [System.Windows.Controls.Primitives.UniformGrid]::new(); $qkGrid.Columns = 4
-Add-ExtraCard 'quick' 'Швидкий запуск' $qkGrid
-function Get-QuickIcon([string]$path) {
-    try {
-        $p = $path; if (-not [System.IO.Path]::IsPathRooted($p)) { $gc = Get-Command $p -ErrorAction SilentlyContinue; if ($gc) { $p = $gc.Source } }
-        $ic = [System.Drawing.Icon]::ExtractAssociatedIcon($p)
-        $bs = [System.Windows.Interop.Imaging]::CreateBitmapSourceFromHIcon($ic.Handle, [System.Windows.Int32Rect]::Empty, [System.Windows.Media.Imaging.BitmapSizeOptions]::FromEmptyOptions())
-        $bs.Freeze(); $ic.Dispose(); $bs
+# ---------------- найважчі процеси ----------------
+$pcRows = @()
+$pcList = [StackPanel]::new()
+foreach ($i in 0, 1, 2) {
+    $g = [Grid]::new(); $g.Margin = '0,1,0,1'
+    foreach ($w in [GridLength]::new(1, 'Star'), [GridLength]::Auto) { $cd = [ColumnDefinition]::new(); $cd.Width = $w; $g.ColumnDefinitions.Add($cd) }
+    $nm = TB '' 10.5 'Normal'; $nm.TextTrimming = 'CharacterEllipsis'
+    $vl = TB '' 10.5 'SemiBold' '#9FB6CC' 'Right'; [Grid]::SetColumn($vl, 1)
+    [void]$g.Children.Add($nm); [void]$g.Children.Add($vl); [void]$pcList.Children.Add($g); $pcRows += , @($nm, $vl)
+}
+$pcMem = TB '' 9.5 'Normal'; $pcMem.Opacity = 0.8; $pcMem.Margin = '0,3,0,0'; $pcMem.TextTrimming = 'CharacterEllipsis'
+$pcBody = [StackPanel]::new(); [void]$pcBody.Children.Add($pcList); [void]$pcBody.Children.Add($pcMem)
+Add-ExtraCard 'procs' 'Найважчі процеси' $pcBody
+$script:prcPrev = @{}; $script:prcAt = Get-Date; $script:prcCores = [Environment]::ProcessorCount
+function Update-Procs {
+    $now = Get-Date; $dt = ($now - $script:prcAt).TotalSeconds; $script:prcAt = $now
+    $cpuBy = @{}; $memBy = @{}; $seen = @{}
+    foreach ($pr in [System.Diagnostics.Process]::GetProcesses()) {
+        try {
+            $n = $pr.ProcessName
+            if ($n -eq 'Idle') { continue }
+            $memBy[$n] = [double]$memBy[$n] + $pr.WorkingSet64
+            $cpu = $pr.TotalProcessorTime.TotalSeconds; $seen[$pr.Id] = $cpu
+            $pv = $script:prcPrev[$pr.Id]
+            if ($null -ne $pv -and $dt -gt 0.5) { $cpuBy[$n] = [double]$cpuBy[$n] + ($cpu - $pv) / $dt / $script:prcCores * 100 }
+        }
+        catch { }
+        finally { $pr.Dispose() }
     }
-    catch { $null }
+    $script:prcPrev = $seen
+    $top = @($cpuBy.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 3)
+    for ($i = 0; $i -lt 3; $i++) {
+        if ($i -lt $top.Count) { $pcRows[$i][0].Text = [string]$top[$i].Key; $pcRows[$i][1].Text = ('{0:0.#}%' -f $top[$i].Value) }
+        else { $pcRows[$i][0].Text = ''; $pcRows[$i][1].Text = '' }
+    }
+    $mt = $memBy.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1
+    if ($mt) { $pcMem.Text = "RAM: $($mt.Key) $(Fmt ($mt.Value / 1GB) '0.0') ГБ" }
 }
-foreach ($q in @($cfg.quick)) {
-    if (-not $q -or -not $q.path) { continue }
-    $bd = [Border]::new(); $bd.Width = 30; $bd.Height = 30; $bd.CornerRadius = 6; $bd.Margin = '1'; $bd.Background = Br '#20FFFFFF'; $bd.Cursor = [System.Windows.Input.Cursors]::Hand
-    $bd.ToolTip = $(if ($q.name) { [string]$q.name } else { [string]$q.path }); $bd.Tag = $q
-    $src = Get-QuickIcon ([string]$q.path)
-    if ($src) { $im = [System.Windows.Controls.Image]::new(); $im.Source = $src; $im.Width = 20; $im.Height = 20; $bd.Child = $im }
-    else { $bd.Child = TB '▶' 13 'Bold' '#9FB6CC' 'Center'; $bd.Child.VerticalAlignment = 'Center' }
-    $bd.Add_MouseEnter({ param($s, $e) $s.Background = Br '#40FFFFFF' }); $bd.Add_MouseLeave({ param($s, $e) $s.Background = Br '#20FFFFFF' })
-    $bd.Add_PreviewMouseLeftButtonDown({
-            param($s, $e)
-            $e.Handled = $true
-            try { $q2 = $s.Tag; if ($q2.args) { Start-Process ([string]$q2.path) -ArgumentList ([string]$q2.args) } else { Start-Process ([string]$q2.path) } }
-            catch { Log "quick: $($_.Exception.Message)" }
-        })
-    [void]$qkGrid.Children.Add($bd)
-}
-if (-not $qkGrid.Children.Count) { $script:extraCards['quick'][1].Visibility = 'Collapsed' }
 
+# ---------------- цього дня в історії (uk.wikipedia, без ключа) ----------------
+$hsYear = TB '' 12 'SemiBold' '#FFB547'; $hsText = TB '' 10 'Normal'; $hsText.TextWrapping = 'Wrap'
+$hsBody = [StackPanel]::new(); [void]$hsBody.Children.Add($hsYear); [void]$hsBody.Children.Add($hsText)
+Add-ExtraCard 'hist' 'Цього дня' $hsBody
+$script:histItems = @(); $script:histIdx = 0
+function Step-History([bool]$advance) {
+    if (-not $script:histItems.Count) { return }
+    if ($advance) { $script:histIdx = ($script:histIdx + 1) % $script:histItems.Count }
+    $it = $script:histItems[$script:histIdx % $script:histItems.Count]
+    $hsYear.Text = [string]$it.year; $hsText.Text = [string]$it.short; $hsText.ToolTip = [string]$it.text
+}
+$script:extraStart['hist'] = {
+    $nowd = Get-Date
+    $script:extraNext['hist'] = $nowd.Date.AddDays(1).AddMinutes(1)
+    Start-ExtraJob 'hist' $script:httpGet @("https://uk.wikipedia.org/api/rest_v1/feed/onthisday/events/$($nowd.ToString('MM'))/$($nowd.ToString('dd'))")
+}
+$script:extraHandlers['hist'] = {
+    param($t)
+    $ev = @(($t | ConvertFrom-Json).events)
+    $items = @()
+    foreach ($e2 in $ev) {
+        $tx = ([string]$e2.text) -replace '\s+', ' '
+        $sh = $tx; if ($sh.Length -gt 150) { $cut = $sh.Substring(0, 150); $sp = $cut.LastIndexOf(' '); if ($sp -gt 80) { $cut = $cut.Substring(0, $sp) }; $sh = $cut.TrimEnd(',', ';', ' ') + '…' }
+        $items += [pscustomobject]@{ year = $e2.year; text = $tx; short = $sh }
+    }
+    $script:histItems = @($items | Sort-Object { $_.text.Length } | Select-Object -First 14)
+    $script:histIdx = 0
+    $script:extraCards['hist'][2].Text = 'Цього дня · ' + (Get-Date).ToString('d MMMM', $ukc)
+    Step-History $false
+}
 # ---------------- спільні: ширина, початок, тік ----------------
-foreach ($k in 'alert', 'air', 'rates', 'phone') { $script:extraNext[$k] = Get-Date }
+foreach ($k in 'alert', 'air', 'rates', 'phone', 'hist') { $script:extraNext[$k] = Get-Date }
 function Update-ExtraTick($now) {
     Receive-ExtraJobs
     foreach ($k in @($script:extraNext.Keys)) {
@@ -300,4 +339,6 @@ function Update-ExtraTick($now) {
     }
     if ($script:extraCards['net'][1].Visibility -eq 'Visible') { Update-Net }
     if ($script:tick % 30 -eq 0 -and $script:extraCards['moon'][1].Visibility -eq 'Visible') { Update-Moon }
+    if ($script:tick % 4 -eq 0 -and $script:extraCards['procs'][1].Visibility -eq 'Visible') { Update-Procs }
+    if ($script:tick % 25 -eq 0 -and $script:extraCards['hist'][1].Visibility -eq 'Visible') { Step-History $true }
 }

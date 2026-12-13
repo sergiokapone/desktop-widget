@@ -35,7 +35,6 @@ $cfg = [ordered]@{
     lightRegion = 'kyiv-region'; lightQueue = '5.1'; lightMinutes = 5; lightChannel = 'svitlobot_fot_svitlo'; lightChannelSeconds = 300
     alertRegion = 'м. Київ'; alertSeconds = 60; airMinutes = 30; rates = @('USD', 'EUR'); ratesMinutes = 60; pingHost = '1.1.1.1'
     adbPath = ''; phoneName = ''; phoneMinutes = 2
-    quick = @(@{ name = 'Провідник'; path = 'explorer.exe' }, @{ name = 'Диспетчер завдань'; path = 'taskmgr.exe' }, @{ name = 'Калькулятор'; path = 'calc.exe' }, @{ name = 'Блокнот'; path = 'notepad.exe' })
     show = [ordered]@{ clock = $true; weather = $true; calendar = $true; date = $true; battery = $true; light = $true; gauges = $true; drives = $true }
 }
 if (Test-Path $cfgPath) {
