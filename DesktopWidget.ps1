@@ -209,9 +209,9 @@ $xaml = @'
      <Canvas x:Name="LightRing" Width="120" Height="120"/>
      <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,-2,0,0">
       <TextBlock x:Name="LightIcon" Text="&#x1F4A1;" FontFamily="Segoe UI Emoji" FontSize="24" Foreground="#8A97A6" HorizontalAlignment="Center" Visibility="Collapsed"/>
-      <TextBlock x:Name="LightState" FontSize="10" FontWeight="SemiBold" Text="Світло…" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="70" HorizontalAlignment="Center"/>
-      <TextBlock x:Name="LightBig" FontSize="16" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="72" HorizontalAlignment="Center" Margin="0,1,0,0"/>
-      <TextBlock x:Name="LightNext" FontSize="9" Opacity=".85" TextAlignment="Center" HorizontalAlignment="Center"/>
+      <TextBlock x:Name="LightState" FontSize="9" FontWeight="SemiBold" Text="Світло…" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="70" HorizontalAlignment="Center"/>
+      <TextBlock x:Name="LightBig" FontSize="15" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="72" HorizontalAlignment="Center" Margin="0,1,0,0"/>
+      <TextBlock x:Name="LightNext" FontSize="8.5" Opacity=".85" TextAlignment="Center" HorizontalAlignment="Center"/>
      </StackPanel>
     </Grid>
     <TextBlock x:Name="LightInfo" FontSize="9.5" Opacity=".7" Margin="6,2,6,0" TextAlignment="Center" TextWrapping="Wrap"/>
