@@ -211,7 +211,7 @@ $xaml = @'
       <TextBlock x:Name="LightIcon" Text="&#x1F4A1;" FontFamily="Segoe UI Emoji" FontSize="24" Foreground="#8A97A6" HorizontalAlignment="Center" Visibility="Collapsed"/>
       <TextBlock x:Name="LightState" FontSize="9" FontWeight="SemiBold" Text="Світло…" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="70" HorizontalAlignment="Center"/>
       <TextBlock x:Name="LightBig" FontSize="15" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="72" HorizontalAlignment="Center" Margin="0,1,0,0"/>
-      <TextBlock x:Name="LightNext" FontSize="8.5" Opacity=".85" TextAlignment="Center" HorizontalAlignment="Center"/>
+      <TextBlock x:Name="LightNext" TextWrapping="Wrap" MaxWidth="76" FontSize="8.5" Opacity=".85" TextAlignment="Center" HorizontalAlignment="Center"/>
      </StackPanel>
     </Grid>
     <TextBlock x:Name="LightInfo" FontSize="9.5" Opacity=".7" Margin="6,2,6,0" TextAlignment="Center" TextWrapping="Wrap"/>
@@ -879,7 +879,7 @@ function Update-Light {
         foreach ($sg in $script:lightSegs) { $sg.Fill = Br $lightColor.na; $sg.Opacity = 1 }
         if ($real) {
             $c = $lightColor[$real.state]; $LightState.Text = $stText[$real.state]; $LightState.Foreground = Br $c
-            $LightBig.Text = "з $($real.since)"; $LightBig.Foreground = Br '#F2F5F8'; $LightNext.Text = ''
+            $LightBig.FontSize = 15; $LightBig.Text = "з $($real.since)"; $LightBig.Foreground = Br '#F2F5F8'; $LightNext.Text = ''
             $LightInfo.Text = "$who · стан із каналу$batNote"
         }
         else {
@@ -899,7 +899,7 @@ function Update-Light {
         if ($endI -lt 0) { $big = 'без відключень'; $small = 'до кінця доби' }
     }
     elseif ($es -eq 'off') {
-        if ($real -and $cur -eq 'on') { $big = 'позапланово'; $small = 'за графіком світло є' }
+        if ($real -and $cur -eq 'on') { $big = "з $($real.since)"; $small = 'поза графіком' }
         else {
             for ($i = $idx + 1; $i -lt $all.Count; $i++) { if ($all[$i] -eq 'on') { $endI = $i; break } }
             if ($endI -lt 0) { $big = 'до кінця доби'; $small = 'далі за графіком' }
@@ -912,6 +912,7 @@ function Update-Light {
         $big = "до $($at.ToString('HH:mm'))"
         $small = $(if ($sp) { "ще $sp" } else { '' }); if ($endI -ge 48) { $small = ("завтра " + $small).Trim() }
     }
+    $LightBig.FontSize = $(if ($big -match '^(до|з)\s\d') { 15 } else { 11 })
     $c = $lightColor[$es]
     $LightState.Text = $stText[$es]; $LightState.Foreground = Br $c
     $LightBig.Text = $big; $LightBig.Foreground = Br '#F2F5F8'; $LightNext.Text = $small
@@ -933,8 +934,9 @@ function Receive-LightChannel {
     $script:lightChJob = $null
     try {
         if ($jb.State -eq 'Completed') { $h = (Receive-Job $jb) -join ''; Read-LightChannel $h; if ($script:lightReal) { ($script:lightReal | ConvertTo-Json -Compress) | Set-Content $lightRealCache -Encoding utf8 }; Update-Light }
-        else { Log "light channel: $($jb.State)" }
+        else { Log "light channel: $($jb.State)"; $script:lightChAt = (Get-Date).AddSeconds(60) }
     }
+    catch { Log "light channel: $($_.Exception.Message)"; $script:lightChAt = (Get-Date).AddSeconds(60) }
     finally { Remove-Job $jb -Force -ErrorAction SilentlyContinue }
 }
 function Receive-LightFetch {
@@ -945,8 +947,9 @@ function Receive-LightFetch {
             $txt = (Receive-Job $jb) -join ''
             if ((Read-LightText $txt)) { Set-Content $lightCache $txt -Encoding utf8; Update-Light }
         }
-        else { Log "light fetch: $($jb.State)"; $script:lightFetchAt = (Get-Date).AddMinutes(2) }
+        else { Log "light fetch: $($jb.State)"; $script:lightFetchAt = (Get-Date).AddSeconds(60) }
     }
+    catch { Log "light fetch: $($_.Exception.Message)"; $script:lightFetchAt = (Get-Date).AddSeconds(60) }
     finally { Remove-Job $jb -Force -ErrorAction SilentlyContinue }
 }
 if ((Test-Show 'light') -and (Test-Path $lightRealCache)) { try { $rr = Get-Content $lightRealCache -Raw -Encoding utf8 | ConvertFrom-Json; $script:lightReal = @{ state = $rr.state; since = $rr.since } } catch {} }
