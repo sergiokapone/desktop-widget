@@ -242,7 +242,13 @@ $phPct = TB '--' 18 'Light'; $phTxt = TB 'Телефон' 9.5 'Normal'; $phTxt.O
 $phSt = [StackPanel]::new(); $phSt.VerticalAlignment = 'Center'; [void]$phSt.Children.Add($phPct); [void]$phSt.Children.Add($phTxt)
 $phBody = [StackPanel]::new(); $phBody.Orientation = 'Horizontal'; [void]$phBody.Children.Add($phBar); [void]$phBody.Children.Add($phSt)
 Add-ExtraCard 'phone' $(if ([string]$cfg.phoneName) { "Телефон · $($cfg.phoneName)" } else { 'Телефон' }) $phBody
-if (-not $script:adb) { $script:extraCards['phone'][1].Visibility = 'Collapsed' }
+# картка телефона з'являється лише коли він підключений (поки не відповів - прихована)
+$script:extraCards['phone'][1].Visibility = 'Collapsed'
+function Set-PhoneVisible([bool]$on) {
+    $c = $script:extraCards['phone'][1]
+    $new = $(if ($on -and (Test-Show 'phone')) { 'Visible' } else { 'Collapsed' })
+    if ($c.Visibility -ne $new) { $c.Visibility = $new; if ($script:placed) { $win.UpdateLayout(); Update-Fit; Update-Mirrors } }
+}
 $script:extraStart['phone'] = {
     $script:extraNext['phone'] = (Get-Date).AddMinutes([Math]::Max(1, [int]$cfg.phoneMinutes))
     Start-ExtraJob 'phone' {
@@ -270,7 +276,8 @@ $script:extraStart['phone'] = {
 }
 $script:extraHandlers['phone'] = {
     param($t)
-    if ($t -notmatch 'level:\s*(\d+)') { $phPct.Text = '--'; $phTxt.Text = 'Не підключено'; $phFill.Width = 1; if ([string]$cfg.phoneIp) { $script:extraNext['phone'] = (Get-Date).AddMinutes(5) }; return }
+    if ($t -notmatch 'level:\s*(\d+)') { $phPct.Text = '--'; $phTxt.Text = 'Не підключено'; $phFill.Width = 1; if ([string]$cfg.phoneIp) { $script:extraNext['phone'] = (Get-Date).AddMinutes(5) }; Set-PhoneVisible $false; return }
+    Set-PhoneVisible $true
     $lv = [int]$Matches[1]
     $stc = $(if ($t -match 'status:\s*(\d+)') { [int]$Matches[1] } else { 0 })
     $plug = ($t -match '(AC|USB|Wireless) powered:\s*true')
@@ -411,7 +418,7 @@ foreach ($k in 'alert', 'air', 'rates', 'phone', 'hist', 'space') { $script:extr
 function Update-ExtraTick($now) {
     Receive-ExtraJobs
     foreach ($k in @($script:extraNext.Keys)) {
-        if ($script:extraCards[$k][1].Visibility -ne 'Visible') { continue }
+        if (-not (Test-Show $k)) { continue }
         if ($now -ge $script:extraNext[$k]) { $stt = $script:extraStart[$k]; & $stt }
     }
     if ($script:extraCards['net'][1].Visibility -eq 'Visible') { Update-Net }
