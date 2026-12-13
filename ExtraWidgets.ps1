@@ -237,7 +237,10 @@ $script:adb = ''
 foreach ($cand in @([string]$cfg.adbPath, (Join-Path $root 'platform-tools\adb.exe'))) { if ($cand -and (Test-Path $cand)) { $script:adb = $cand; break } }
 if (-not $script:adb) { $gc = Get-Command adb.exe -ErrorAction SilentlyContinue; if ($gc) { $script:adb = $gc.Source } }
 $phBar = [Border]::new(); $phBar.Width = 36; $phBar.Height = 14; $phBar.BorderBrush = Br '#A9B7C6'; $phBar.BorderThickness = 1.5; $phBar.CornerRadius = 3; $phBar.Margin = '0,0,8,0'; $phBar.VerticalAlignment = 'Center'
-$phFill = [Border]::new(); $phFill.HorizontalAlignment = 'Left'; $phFill.Width = 1; $phFill.CornerRadius = 1.5; $phFill.Margin = '1'; $phBar.Child = $phFill
+$phFill = [Border]::new(); $phFill.HorizontalAlignment = 'Left'; $phFill.Width = 1; $phFill.CornerRadius = 1.5; $phFill.Margin = '1'
+$phBolt = [Path]::new(); $phBolt.Data = [Geometry]::Parse('M 7,0 L 0,9 L 4.5,9 L 3,16 L 11,6 L 6.5,6 L 9,0 Z'); $phBolt.Fill = Br '#FFFFFF'; $phBolt.Stroke = Br '#1B2733'; $phBolt.StrokeThickness = 0.8
+$phBolt.StrokeLineJoin = 'Round'; $phBolt.Stretch = 'Fill'; $phBolt.Width = 8; $phBolt.Height = 11; $phBolt.HorizontalAlignment = 'Center'; $phBolt.VerticalAlignment = 'Center'; $phBolt.Visibility = 'Collapsed'
+$phGrid = [Grid]::new(); [void]$phGrid.Children.Add($phFill); [void]$phGrid.Children.Add($phBolt); $phBar.Child = $phGrid
 $phPct = TB '--' 18 'Light'; $phTxt = TB 'Телефон' 9.5 'Normal'; $phTxt.Opacity = 0.85
 $phSt = [StackPanel]::new(); $phSt.VerticalAlignment = 'Center'; [void]$phSt.Children.Add($phPct); [void]$phSt.Children.Add($phTxt)
 $phBody = [StackPanel]::new(); $phBody.Orientation = 'Horizontal'; [void]$phBody.Children.Add($phBar); [void]$phBody.Children.Add($phSt)
@@ -280,13 +283,14 @@ $script:extraStart['phone'] = {
 }
 $script:extraHandlers['phone'] = {
     param($t)
-    if ($t -notmatch 'level:\s*(\d+)') { $phPct.Text = '--'; $phTxt.Text = 'Не підключено'; $phFill.Width = 1; if ([string]$cfg.phoneIp) { $script:extraNext['phone'] = (Get-Date).AddMinutes(5) }; Set-PhoneVisible $false; return }
+    if ($t -notmatch 'level:\s*(\d+)') { $phPct.Text = '--'; $phTxt.Text = 'Не підключено'; $phFill.Width = 1; $phBolt.Visibility = 'Collapsed'; if ([string]$cfg.phoneIp) { $script:extraNext['phone'] = (Get-Date).AddMinutes(5) }; Set-PhoneVisible $false; return }
     Set-PhoneVisible $true
     $lv = [int]$Matches[1]
     $stc = $(if ($t -match 'status:\s*(\d+)') { [int]$Matches[1] } else { 0 })
     $plug = ($t -match '(AC|USB|Wireless) powered:\s*true')
     $tp = $(if ($t -match 'temperature:\s*(\d+)') { [int]$Matches[1] / 10 } else { $null })
     $phPct.Text = "$lv%"
+    $phBolt.Visibility = $(if ($stc -eq 2 -or $plug) { 'Visible' } else { 'Collapsed' })
     $phFill.Width = [Math]::Max(1, 31 * $lv / 100)
     $phFill.Background = Br $(if ($stc -eq 2 -or $plug) { '#47A8FF' } elseif ($lv -le [int]$cfg.batLow) { '#FF5A4D' } elseif ($lv -le [int]$cfg.batWarn) { '#FFB547' } else { '#47C97A' })
     # скільки лишилось / до повного заряду, напруга, макс. струм
