@@ -35,7 +35,44 @@
     "date": true,
     "battery": true,
     "gauges": true,
-    "drives": true
+    "drives": true,
+    "alert": true,
+    "air": true,
+    "rates": true,
+    "net": true,
+    "moon": true,
+    "phone": true,
+    "quick": true
   },
-  "lightChannelSeconds": 300
+  "lightChannelSeconds": 300,
+  "alertRegion": "м. Київ",
+  "alertSeconds": 60,
+  "airMinutes": 30,
+  "rates": [
+    "USD",
+    "EUR"
+  ],
+  "ratesMinutes": 60,
+  "pingHost": "1.1.1.1",
+  "adbPath": "",
+  "phoneName": "",
+  "phoneMinutes": 2,
+  "quick": [
+    {
+      "path": "explorer.exe",
+      "name": "Провідник"
+    },
+    {
+      "path": "taskmgr.exe",
+      "name": "Диспетчер завдань"
+    },
+    {
+      "path": "calc.exe",
+      "name": "Калькулятор"
+    },
+    {
+      "path": "notepad.exe",
+      "name": "Блокнот"
+    }
+  ]
 }

@@ -14,6 +14,10 @@ $wxCache = Join-Path $root 'last-weather.json'
 $logPath = Join-Path $root 'widget.log'
 Set-Content $logPath "$(Get-Date -Format s) start" -Encoding utf8
 function Log($m) { Add-Content $logPath "$(Get-Date -Format s) $m" -Encoding utf8 }
+# Windows PowerShell 5.1 не має Start-ThreadJob (модуль ThreadJob): підміняємо на Start-Job
+if (-not (Get-Command Start-ThreadJob -ErrorAction SilentlyContinue)) {
+    function Start-ThreadJob { param([scriptblock]$ScriptBlock, [object[]]$ArgumentList) Start-Job -ScriptBlock $ScriptBlock -ArgumentList $ArgumentList }
+}
 
 # одна копія
 $script:mutex = [System.Threading.Mutex]::new($false, 'Local\DesktopWidgetSP')
@@ -29,6 +33,9 @@ $cfg = [ordered]@{
     diskLeds = 'all'; ledMaxHz = 3; drivesShow = 'all'
     calendars = @(); eventsDays = 7; eventsMax = 0; eventsMinutes = 15
     lightRegion = 'kyiv-region'; lightQueue = '5.1'; lightMinutes = 5; lightChannel = 'svitlobot_fot_svitlo'; lightChannelSeconds = 300
+    alertRegion = 'м. Київ'; alertSeconds = 60; airMinutes = 30; rates = @('USD', 'EUR'); ratesMinutes = 60; pingHost = '1.1.1.1'
+    adbPath = ''; phoneName = ''; phoneMinutes = 2
+    quick = @(@{ name = 'Провідник'; path = 'explorer.exe' }, @{ name = 'Диспетчер завдань'; path = 'taskmgr.exe' }, @{ name = 'Калькулятор'; path = 'calc.exe' }, @{ name = 'Блокнот'; path = 'notepad.exe' })
     show = [ordered]@{ clock = $true; weather = $true; calendar = $true; date = $true; battery = $true; light = $true; gauges = $true; drives = $true }
 }
 if (Test-Path $cfgPath) {
@@ -116,7 +123,9 @@ $xaml = @'
    <Setter Property="BorderThickness" Value="1"/>
   </Style>
  </Window.Resources>
- <WrapPanel x:Name="Stack">
+ <StackPanel x:Name="RootPanel" Orientation="Horizontal">
+  <StackPanel x:Name="Stack2" VerticalAlignment="Top"/>
+  <WrapPanel x:Name="Stack" VerticalAlignment="Top">
   <Border Style="{StaticResource Card}" Padding="0,6" x:Name="ClockCard">
    <Canvas x:Name="ClockCanvas" Width="120" Height="120" HorizontalAlignment="Center"/>
   </Border>
@@ -227,7 +236,8 @@ $xaml = @'
     <UniformGrid x:Name="Drives" Columns="1"/>
    </StackPanel>
   </Border>
- </WrapPanel>
+  </WrapPanel>
+ </StackPanel>
 </Window>
 '@
 $win = [System.Windows.Markup.XamlReader]::Parse($xaml)
@@ -238,18 +248,36 @@ $cols = if ($isH) { if ([int]$cfg.columns -gt 0) { [int]$cfg.columns } else { $S
 foreach ($c in $Stack.Children) { $c.Width = [double]$cfg.width; $c.Margin = [Thickness]::new(0, 0, 8, 6) }
 $win.Width = $cols * ([double]$cfg.width + 8)
 foreach ($n in 'Stack', 'ClockCanvas', 'WxCard', 'WxGrid', 'WxMain', 'WxCol2', 'WxVSep', 'WxFc', 'WxHSep', 'WxRise', 'WxSet', 'WxIcon', 'WxTemp', 'WxRange', 'WxCity', 'WxDesc', 'WxDetails', 'WxForecast',
-    'CalHead', 'CalGrid', 'CalCard', 'CalPrev', 'CalNext', 'DayName', 'DayNum', 'MonthYear', 'BatCard', 'BatInfo', 'BatBolt', 'EventList', 'EvSep', 'DrivesCard', 'DiskAct', 'DiskRead', 'DiskWrite', 'DiskCanvas', 'BatFill', 'BatPct', 'BatText', 'Gauges', 'Drives', 'ClockCard', 'DateCard', 'GaugesCard', 'LightCard', 'LightIcon', 'LightState', 'LightNext', 'LightRing', 'LightInfo', 'LightBig') {
+    'CalHead', 'CalGrid', 'CalCard', 'CalPrev', 'CalNext', 'DayName', 'DayNum', 'MonthYear', 'BatCard', 'BatInfo', 'BatBolt', 'EventList', 'EvSep', 'DrivesCard', 'DiskAct', 'DiskRead', 'DiskWrite', 'DiskCanvas', 'BatFill', 'BatPct', 'BatText', 'Gauges', 'Drives', 'ClockCard', 'DateCard', 'GaugesCard', 'LightCard', 'LightIcon', 'LightState', 'LightNext', 'LightRing', 'LightInfo', 'LightBig', 'RootPanel', 'Stack2') {
     Set-Variable -Name $n -Value $win.FindName($n) -Scope Script
 }
+. (Join-Path $root 'ExtraWidgets.ps1')
 $script:cardMap = [ordered]@{ clock = @('Годинник', $ClockCard); light = @('Наявність світла', $LightCard); weather = @('Погода', $WxCard); calendar = @('Календар', $CalCard); date = @('Дата й події', $DateCard)
     battery = @('Батарея', $BatCard); gauges = @('Процесор і RAM', $GaugesCard); drives = @('Диски', $DrivesCard) }
+foreach ($k in $script:extraCards.Keys) { $script:cardMap[$k] = @($script:extraCards[$k][0], $script:extraCards[$k][1]) }
 foreach ($k in $script:cardMap.Keys) { if (-not (Test-Show $k)) { $script:cardMap[$k][1].Visibility = 'Collapsed' } }
 # порядок карток: config.json "order" (список ключів), решта - за замовчуванням у кінці
 $script:order = [System.Collections.ArrayList]::new()
 foreach ($k in @($cfg['order'])) { if ($k -and $script:cardMap.Contains([string]$k) -and -not $script:order.Contains([string]$k)) { [void]$script:order.Add([string]$k) } }
 foreach ($k in $script:cardMap.Keys) { if (-not $script:order.Contains($k)) { [void]$script:order.Add($k) } }
-function Set-CardOrder { foreach ($k in $script:order) { $c = $script:cardMap[$k][1]; $Stack.Children.Remove($c); [void]$Stack.Children.Add($c) } }
+# нові віджети: ліва колонка (у горизонтальному режимі - у загальному потоці)
+function Get-CardCol([string]$k) { if ($script:extraCards.Contains($k) -and -not $isH) { 'c2' } else { 'c1' } }
+function Set-CardOrder {
+    foreach ($k in $script:order) {
+        $c = $script:cardMap[$k][1]; $tgt = $(if ((Get-CardCol $k) -eq 'c2') { $Stack2 } else { $Stack })
+        if ($c.Parent) { $c.Parent.Children.Remove($c) }
+        [void]$tgt.Children.Add($c)
+    }
+}
+function Get-WinWidth {
+    $n = $cols
+    if (-not $isH) { foreach ($k in $script:extraCards.Keys) { if ($script:cardMap[$k][1].Visibility -eq 'Visible') { $n++; break } } }
+    $n * ([double]$cfg.width + 8)
+}
 Set-CardOrder
+if ($isH -and [int]$cfg.columns -le 0) { $cols = $Stack.Children.Count + 2 }
+$Stack.Width = $cols * ([double]$cfg.width + 8)   # у горизонтальній панелі WrapPanel інакше отримав би нескінченну ширину
+$win.Width = Get-WinWidth
 # у горизонтальному режимі картки рівні за висотою: вміст вузьких центруємо
 $ClockCanvas.VerticalAlignment = 'Center'; $BatCard.Child.VerticalAlignment = 'Center'; $Gauges.VerticalAlignment = 'Center'; $DayNum.Parent.VerticalAlignment = 'Center'
 if ($isH) {
@@ -359,7 +387,8 @@ function Get-Compass([double]$deg) {
     $n[[int]([Math]::Round($deg / 45)) % 8]
 }
 function Show-Weather($j) {
-    $cur = $j.current; $dly = $j.daily
+    $cur = $j.current; $dly = $j.daily; $script:wxDaily = $dly
+    if (Get-Command Update-Moon -ErrorAction SilentlyContinue) { Update-Moon }
     $info = Get-WxInfo $cur.weather_code $cur.is_day
     $WxIcon.Text = $info.g; $WxIcon.Foreground = Br $info.c
     $WxTemp.Text = "{0}°C" -f [int][Math]::Round($cur.temperature_2m)
@@ -573,7 +602,7 @@ $script:inv = [System.Globalization.CultureInfo]::InvariantCulture
 $script:evTexts = @{}; $script:evJobs = @{}; $script:evNext = Get-Date; $script:evEvents = @()
 $evTxtPath = Join-Path $root 'events.txt'
 function Get-CacheName([string]$src) {
-    $h = [System.BitConverter]::ToString([System.Security.Cryptography.MD5]::HashData([System.Text.Encoding]::UTF8.GetBytes($src))).Replace('-', '').Substring(0, 10)
+    $h = [System.BitConverter]::ToString([System.Security.Cryptography.MD5]::Create().ComputeHash([System.Text.Encoding]::UTF8.GetBytes($src))).Replace('-', '').Substring(0, 10)
     Join-Path $root "events-cache-$h.ics"
 }
 function Read-EventCache {
@@ -978,6 +1007,7 @@ $timer.Add_Tick({
             if ($script:tick % 10 -eq 0) { Update-Battery; if (-not $cfg.pinToDesktop -and $script:hwnd) { [void][DW]::SetWindowPos($script:hwnd, [IntPtr]1, 0, 0, 0, 0, 0x13); foreach ($mh in $script:mirrorHandles) { [void][DW]::SetWindowPos($mh, [IntPtr]1, 0, 0, 0, 0, 0x13) } } }
             if ($script:tick % 5 -eq 0) { Update-Drives }
             if ($now -ge $script:wxNext -and (Test-Show 'weather')) { Update-Weather }
+            Update-ExtraTick $now
         }
         catch { Log "tick: $($_.Exception.Message)" }
     })
@@ -1002,9 +1032,9 @@ function Update-Mirrors {
             $mw.ShowInTaskbar = $false; $mw.ShowActivated = $false; $mw.ResizeMode = 'NoResize'
             $mw.WindowStartupLocation = 'Manual'; $mw.Left = $x / $dpi; $mw.Top = $y / $dpi
             $mw.Width = $win.ActualWidth; $mw.Height = $win.ActualHeight; $mw.Opacity = $win.Opacity
-            $rect = [System.Windows.Shapes.Rectangle]::new(); $rect.Width = $Stack.ActualWidth; $rect.Height = $Stack.ActualHeight
-            $rect.HorizontalAlignment = 'Left'; $rect.VerticalAlignment = 'Top'; $rect.LayoutTransform = $Stack.LayoutTransform
-            $vb = [VisualBrush]::new($Stack); $vb.Stretch = 'None'; $vb.AlignmentX = 'Left'; $vb.AlignmentY = 'Top'
+            $rect = [System.Windows.Shapes.Rectangle]::new(); $rect.Width = $RootPanel.ActualWidth; $rect.Height = $RootPanel.ActualHeight
+            $rect.HorizontalAlignment = 'Left'; $rect.VerticalAlignment = 'Top'; $rect.LayoutTransform = $RootPanel.LayoutTransform
+            $vb = [VisualBrush]::new($RootPanel); $vb.Stretch = 'None'; $vb.AlignmentX = 'Left'; $vb.AlignmentY = 'Top'
             $rect.Fill = $vb; $mw.Content = $rect
             $mw.Show()
             $h = [System.Windows.Interop.WindowInteropHelper]::new($mw).Handle
@@ -1038,21 +1068,21 @@ function Update-Fit {
     if ($isH -or -not $script:hwnd) { return }
     $dpi = [VisualTreeHelper]::GetDpi($win).DpiScaleX
     $wa = [System.Windows.Forms.Screen]::FromHandle($script:hwnd).WorkingArea
-    $Stack.LayoutTransform = [Transform]::Identity
-    $win.Width = $cols * ([double]$cfg.width + 8); $win.UpdateLayout()
-    $script:fitH = $Stack.ActualHeight
+    $RootPanel.LayoutTransform = [Transform]::Identity
+    $win.Width = Get-WinWidth; $win.UpdateLayout()
+    $script:fitH = $RootPanel.ActualHeight
     $hpx = [int]($win.ActualHeight * $dpi)
     $availH = $wa.Bottom - [int]($win.Top * $dpi) - [int](14 * $dpi)
     if ($hpx -gt $availH -and $availH -gt 300) {
         $sc = $availH / $hpx
-        $Stack.LayoutTransform = [ScaleTransform]::new($sc, $sc)
+        $RootPanel.LayoutTransform = [ScaleTransform]::new($sc, $sc)
         $win.Width = $win.Width * $sc; $win.UpdateLayout()
         Log "refit: scale=$([Math]::Round($sc,2))"
     }
 }
 # висота вмісту змінилась (диски, події, віджети, підключили флешку...) - підганяємо масштаб заново
 $script:fitH = 0
-$Stack.add_SizeChanged({ if ($script:placed -and [Math]::Abs($Stack.ActualHeight - $script:fitH) -gt 1) { [void]$win.Dispatcher.BeginInvoke([Action] { Update-Fit; Update-Mirrors }) } })
+$RootPanel.add_SizeChanged({ if ($script:placed -and [Math]::Abs($RootPanel.ActualHeight - $script:fitH) -gt 1) { [void]$win.Dispatcher.BeginInvoke([Action] { Update-Fit; Update-Mirrors }) } })
 # ---------- посадка на робочий стіл ----------
 $script:placed = $false
 $win.Add_ContentRendered({
@@ -1070,7 +1100,7 @@ $win.Add_ContentRendered({
                 $availH = ($wa.Bottom - $wa.Top) - [int]($cfg.top * $dpi) - [int](14 * $dpi)
                 if ($hpx -gt $availH -and $availH -gt 300) {
                     $sc = $availH / $hpx
-                    $Stack.LayoutTransform = [ScaleTransform]::new($sc, $sc)
+                    $RootPanel.LayoutTransform = [ScaleTransform]::new($sc, $sc)
                     $win.Width = $win.Width * $sc; $win.UpdateLayout()
                     $wpx = [int]($win.ActualWidth * $dpi); $hpx = [int]($win.ActualHeight * $dpi)
                     Log "fit: scale=$([Math]::Round($sc,2))"
@@ -1094,7 +1124,7 @@ $win.Add_ContentRendered({
                 }
             }
             if (-not $pinned) { [void][DW]::SetWindowPos($hwnd, [IntPtr]1, $x, $y, $wpx, $hpx, 0x10 -bor 0x40) }
-            $script:fitH = $Stack.ActualHeight
+            $script:fitH = $RootPanel.ActualHeight
             Log "placed x=$x y=$y w=$wpx h=$hpx dpi=$dpi pinned=$pinned"
             Update-Mirrors
         }
@@ -1202,6 +1232,7 @@ foreach ($k in $script:cardMap.Keys) {
             $script:cardMap[$k][1].Visibility = $(if ($s.Checked) { 'Visible' } else { 'Collapsed' })
             if ($s.Checked) {
                 switch ($k) { 'weather' { $script:wxNext = Get-Date } 'light' { $script:lightFetchAt = Get-Date; Update-Light } 'battery' { Update-Battery } 'gauges' { Update-Stats } }
+                if ($script:extraNext.ContainsKey($k)) { $script:extraNext[$k] = Get-Date }
             }
             $win.UpdateLayout(); Update-Fit; Update-Mirrors
         })
@@ -1215,6 +1246,7 @@ foreach ($k in $script:cardMap.Keys) {
         $di = [System.Windows.Forms.ToolStripMenuItem]::new($dir[1]); $di.Tag = "$k|$($dir[0])"
         $di.add_Click({ param($s, $e)
                 $kk, $dd = ([string]$s.Tag).Split('|'); $i = $script:order.IndexOf($kk); $j = $i + [int]$dd
+                while ($j -ge 0 -and $j -lt $script:order.Count -and (Get-CardCol $script:order[$j]) -ne (Get-CardCol $kk)) { $j += [int]$dd }
                 if ($j -lt 0 -or $j -ge $script:order.Count) { return }
                 $script:order.RemoveAt($i); $script:order.Insert($j, $kk)
                 $cfg['order'] = @($script:order); Save-Cfg
