@@ -266,7 +266,14 @@ $script:order = [System.Collections.ArrayList]::new()
 foreach ($k in @($cfg['order'])) { if ($k -and $script:cardMap.Contains([string]$k) -and -not $script:order.Contains([string]$k)) { [void]$script:order.Add([string]$k) } }
 foreach ($k in $script:cardMap.Keys) { if (-not $script:order.Contains($k)) { [void]$script:order.Add($k) } }
 # нові віджети: ліва колонка (у горизонтальному режимі - у загальному потоці)
-function Get-CardCol([string]$k) { if ($script:extraCards.Contains($k) -and -not $isH) { 'c2' } else { 'c1' } }
+# колонка картки: config.json "side" (ключ -> left/right); без запису - додаткові картки ліворуч, решта праворуч
+function Get-CardCol([string]$k) {
+    if ($isH) { return 'c1' }
+    $sd = $cfg['side']; $v = $(if ($sd) { [string]$sd.$k } else { '' })
+    if ($v -eq 'left') { return 'c2' }
+    if ($v -eq 'right') { return 'c1' }
+    if ($script:extraCards.Contains($k)) { 'c2' } else { 'c1' }
+}
 function Set-CardOrder {
     foreach ($k in $script:order) {
         $c = $script:cardMap[$k][1]; $tgt = $(if ((Get-CardCol $k) -eq 'c2') { $Stack2 } else { $Stack })
@@ -276,7 +283,7 @@ function Set-CardOrder {
 }
 function Get-WinWidth {
     $n = $cols
-    if (-not $isH) { foreach ($k in $script:extraCards.Keys) { if ($script:cardMap[$k][1].Visibility -eq 'Visible') { $n++; break } } }
+    if (-not $isH) { foreach ($k in $script:cardMap.Keys) { if ((Get-CardCol $k) -eq 'c2' -and $script:cardMap[$k][1].Visibility -eq 'Visible') { $n++; break } } }
     $n * ([double]$cfg.width + 8)
 }
 Set-CardOrder
@@ -1078,25 +1085,38 @@ function Move-ToOtherMonitor {
 }
 
 # перерахунок масштабу під висоту екрана після зміни складу віджетів (вертикальний режим)
-# ліва колонка нижча за праву: остання її картка розтягується до низу (висоту задає права колонка).
-# Без скидання й повторного компонування: рахуємо природну висоту через Measure, повертаємо $true, якщо щось змінилось.
-function Update-ColFill {
+# коротша колонка добирає висоти: її остання картка розтягується до низу (висоту задає вища колонка).
+# Рахуємо природні висоти через Measure без скидання й повторного компонування; $true, якщо щось змінилось.
+function Get-ColNat($panel) {
+    # природна висота без зміни MinHeight (інакше кожен виклик скидає компонування і це зациклюється):
+    # висота вмісту картки + рамка + внутрішні й зовнішні відступи
+    $sum = 0.0; $last = $null
+    foreach ($c in $panel.Children) {
+        if ($c.Visibility -ne 'Visible') { continue }
+        $h = $(if ($c.Child) { $c.Child.DesiredSize.Height + $c.Padding.Top + $c.Padding.Bottom + $c.BorderThickness.Top + $c.BorderThickness.Bottom + $c.Margin.Top + $c.Margin.Bottom } else { $c.DesiredSize.Height })
+        $sum += $h; $last = @($c, $h)
+    }
+    @($sum, $last)
+}function Update-ColFill {
     if ($isH) { return $false }
-    $vis = @($Stack2.Children | Where-Object { $_.Visibility -eq 'Visible' })
-    if (-not $vis.Count) { return $false }
-    $last = $vis[$vis.Count - 1]; $changed = $false
-    foreach ($c in $Stack2.Children) { if ($c -ne $last -and $c.MinHeight -ne 0) { $c.MinHeight = 0; $changed = $true } }
-    $others = $Stack2.ActualHeight - $last.ActualHeight
-    $target = $Stack.ActualHeight - $others
-    $old = $last.MinHeight
-    $last.MinHeight = 0; $last.Measure([Size]::new($last.Width, [double]::PositiveInfinity)); $nat = $last.DesiredSize.Height
-    $want = $(if ($target - $nat -gt 1) { $target } else { 0 })
-    $last.MinHeight = $want
-    if ([Math]::Abs($want - $old) -gt 0.5) { $changed = $true }
-    $changed
-}function Update-Fit {
+    $changed = $false
+    $a = Get-ColNat $Stack; $b = Get-ColNat $Stack2
+    $short = $null; $diff = 0
+    if ($a[0] -lt $b[0] - 1) { $short = $Stack; $diff = $b[0] - $a[0]; $lastInfo = $a[1] }
+    elseif ($b[0] -lt $a[0] - 1) { $short = $Stack2; $diff = $a[0] - $b[0]; $lastInfo = $b[1] }
+    foreach ($p in $Stack, $Stack2) {
+        foreach ($c in $p.Children) {
+            $want = 0.0
+            if ($p -eq $short -and $lastInfo -and $c -eq $lastInfo[0]) { $want = $lastInfo[1] - $c.Margin.Top - $c.Margin.Bottom + $diff }
+            if ([Math]::Abs($c.MinHeight - $want) -gt 0.5) { $c.MinHeight = $want; $changed = $true }
+        }
+    }
+        $changed
+}
+function Update-Fit {
     if ($isH -or -not $script:hwnd) { return }
     foreach ($c in $Stack2.Children) { $c.MinHeight = 0 }
+    foreach ($c in $Stack.Children) { $c.MinHeight = 0 }
     $dpi = [VisualTreeHelper]::GetDpi($win).DpiScaleX
     $wa = [System.Windows.Forms.Screen]::FromHandle($script:hwnd).WorkingArea
     $RootPanel.LayoutTransform = [Transform]::Identity
@@ -1115,7 +1135,9 @@ function Update-ColFill {
 # висота вмісту змінилась (диски, події, віджети, підключили флешку...) - підганяємо масштаб заново
 $script:fitH = 0
 # зміна висоти лише лівої колонки (прийшов новий текст тощо): перерахувати заповнення
-$Stack2.add_SizeChanged({ if ($script:placed -and -not $isH -and [Math]::Abs($Stack2.ActualHeight - $Stack.ActualHeight) -gt 4 -and $Stack2.ActualHeight -lt $Stack.ActualHeight) { [void]$win.Dispatcher.BeginInvoke([Action] { if (Update-ColFill) { Update-Mirrors } }) } })
+$script:fillBusy = $false
+$colFillHandler = { if ($script:placed -and -not $isH -and -not $script:fillBusy) { $script:fillBusy = $true; [void]$win.Dispatcher.BeginInvoke([Action] { try { if (Update-ColFill) { Update-Mirrors } } finally { $script:fillBusy = $false } }) } }
+$Stack2.add_SizeChanged($colFillHandler); $Stack.add_SizeChanged($colFillHandler)
 $RootPanel.add_SizeChanged({ if ($script:placed -and [Math]::Abs($RootPanel.ActualHeight - $script:fitH) -gt 1) { [void]$win.Dispatcher.BeginInvoke([Action] { Update-Fit; Update-Mirrors }) } })
 # ---------- посадка на робочий стіл ----------
 $script:placed = $false
@@ -1274,10 +1296,11 @@ foreach ($k in $script:cardMap.Keys) {
     [void]$showMenu.DropDownItems.Add($si)
 }
 [void]$menu.Items.Add($showMenu)
-$ordMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Порядок віджетів')
+$ordMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Розташування віджетів')
+$script:sideItems = @{}
 foreach ($k in $script:cardMap.Keys) {
     $oi = [System.Windows.Forms.ToolStripMenuItem]::new($script:cardMap[$k][0])
-    foreach ($dir in @(@(-1, 'Вище'), @(1, 'Нижче'))) {
+    foreach ($dir in @(@(-1, [string][char]0x25B2 + ' Вище'), @(1, [string][char]0x25BC + ' Нижче'))) {
         $di = [System.Windows.Forms.ToolStripMenuItem]::new($dir[1]); $di.Tag = "$k|$($dir[0])"
         $di.add_Click({ param($s, $e)
                 $kk, $dd = ([string]$s.Tag).Split('|'); $i = $script:order.IndexOf($kk); $j = $i + [int]$dd
@@ -1289,9 +1312,29 @@ foreach ($k in $script:cardMap.Keys) {
             })
         [void]$oi.DropDownItems.Add($di)
     }
+    if (-not $isH) {
+        [void]$oi.DropDownItems.Add([System.Windows.Forms.ToolStripSeparator]::new())
+        foreach ($sd in @(@('left', [string][char]0x25C0 + ' У ліву колонку'), @('right', [string][char]0x25B6 + ' У праву колонку'))) {
+            $si2 = [System.Windows.Forms.ToolStripMenuItem]::new($sd[1]); $si2.Tag = "$k|$($sd[0])"
+            $si2.Checked = ((Get-CardCol $k) -eq $(if ($sd[0] -eq 'left') { 'c2' } else { 'c1' }))
+            $si2.add_Click({ param($s, $e)
+                    $kk, $sv = ([string]$s.Tag).Split('|')
+                    $want = $(if ($sv -eq 'left') { 'c2' } else { 'c1' })
+                    if ((Get-CardCol $kk) -eq $want) { return }
+                    $hadLeft = $false; foreach ($q in $script:cardMap.Keys) { if ((Get-CardCol $q) -eq 'c2' -and $script:cardMap[$q][1].Visibility -eq 'Visible') { $hadLeft = $true; break } }
+                    $sdm = [ordered]@{}; foreach ($q in $script:cardMap.Keys) { $sdm[$q] = $(if ((Get-CardCol $q) -eq 'c2') { 'left' } else { 'right' }) }
+                    $sdm[$kk] = $sv; $cfg['side'] = $sdm; Save-Cfg
+                    foreach ($q in $script:sideItems.Keys) { $it = $script:sideItems[$q]; $it.Checked = ((Get-CardCol ($q.Split('|')[0])) -eq $(if ($q.Split('|')[1] -eq 'left') { 'c2' } else { 'c1' })) }
+                    $hasLeft = $false; foreach ($q in $script:cardMap.Keys) { if ((Get-CardCol $q) -eq 'c2' -and $script:cardMap[$q][1].Visibility -eq 'Visible') { $hasLeft = $true; break } }
+                    if ($hadLeft -ne $hasLeft) { Restart-Widget; return }
+                    Set-CardOrder; $win.UpdateLayout(); Update-Fit; Update-Mirrors
+                })
+            $script:sideItems["$k|$($sd[0])"] = $si2
+            [void]$oi.DropDownItems.Add($si2)
+        }
+    }
     [void]$ordMenu.DropDownItems.Add($oi)
-}
-[void]$menu.Items.Add($ordMenu)
+}[void]$menu.Items.Add($ordMenu)
 $lockItem = $menu.Items.Add('x')
 function Set-LockText { $lockItem.Text = $(if ([bool]$cfg.locked) { 'Розблокувати позицію (дозволити перетягування)' } else { 'Заблокувати позицію (вимкнути перетягування)' }) }
 Set-LockText

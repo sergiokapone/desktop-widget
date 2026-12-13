@@ -395,6 +395,6 @@ function Update-ExtraTick($now) {
     }
     if ($script:extraCards['net'][1].Visibility -eq 'Visible') { Update-Net }
     if ($script:tick % 30 -eq 0 -and $script:extraCards['moon'][1].Visibility -eq 'Visible') { Update-Moon }
-    if ($script:tick % 4 -eq 0 -and $script:extraCards['procs'][1].Visibility -eq 'Visible') { Update-Procs }
+    if ($script:tick % 10 -eq 0 -and $script:extraCards['procs'][1].Visibility -eq 'Visible') { Update-Procs }
     if ($script:tick % 25 -eq 0 -and $script:extraCards['hist'][1].Visibility -eq 'Visible') { Step-History $true }
 }
