@@ -8,3 +8,4 @@ events-cache-*.ics
 last-light.json
 last-light-real.json
 last-phone-port*.txt
+widget-dbg.log
