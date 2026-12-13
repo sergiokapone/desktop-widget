@@ -1351,8 +1351,20 @@ function Set-LockText { $lockItem.Text = $(if ([bool]$cfg.locked) { 'Розбл�
 Set-LockText
 $lockItem.add_Click({ $cfg['locked'] = -not [bool]$cfg.locked; Save-Cfg; Set-LockText })
 $menu.Items.Add($(if ($isH) { 'Розташування: вертикально' } else { 'Розташування: горизонтально' })).add_Click({
-        $cfg['layout'] = $(if ($isH) { 'vertical' } else { 'horizontal' })
-        $cfg.Remove('left'); $cfg['top'] = 8
+        # позиція запам'ятовується окремо для кожного режиму (layoutPos), тож перемикання її не губить
+        $curL = $(if ($isH) { 'horizontal' } else { 'vertical' }); $newL = $(if ($isH) { 'vertical' } else { 'horizontal' })
+        $lp = [ordered]@{}; $old = $cfg['layoutPos']
+        if ($old -is [System.Collections.IDictionary]) { foreach ($kk in $old.Keys) { $lp[$kk] = $old[$kk] } } elseif ($old) { foreach ($pp in $old.PSObject.Properties) { $lp[$pp.Name] = $pp.Value } }
+        $lp[$curL] = [ordered]@{ left = $cfg['left']; top = $cfg['top']; monitor = $cfg['monitor'] }
+        $sv = $lp[$newL]
+        $cfg['layout'] = $newL
+        if ($sv -and $null -ne $sv.top) {
+            if ($null -ne $sv.left) { $cfg['left'] = [int]$sv.left } else { $cfg.Remove('left') }
+            $cfg['top'] = [int]$sv.top
+            if ($sv.monitor) { $cfg['monitor'] = [string]$sv.monitor }
+        }
+        else { $cfg.Remove('left'); $cfg['top'] = 8 }
+        $cfg['layoutPos'] = $lp
         Save-Cfg
         Restart-Widget
     }) | Out-Null
