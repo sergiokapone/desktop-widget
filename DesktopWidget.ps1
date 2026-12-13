@@ -28,7 +28,7 @@ $cfg = [ordered]@{
     batWarn = 50; batLow = 20
     diskLeds = 'all'; ledMaxHz = 3; drivesShow = 'all'
     calendars = @(); eventsDays = 7; eventsMax = 0; eventsMinutes = 15
-    lightRegion = 'kyiv-region'; lightQueue = '5.1'; lightMinutes = 15; lightChannel = 'svitlobot_fot_svitlo'
+    lightRegion = 'kyiv-region'; lightQueue = '5.1'; lightMinutes = 5; lightChannel = 'svitlobot_fot_svitlo'; lightChannelSeconds = 60
     show = [ordered]@{ clock = $true; weather = $true; calendar = $true; date = $true; battery = $true; light = $true; gauges = $true; drives = $true }
 }
 if (Test-Path $cfgPath) {
@@ -843,7 +843,7 @@ function Get-LightSlots([long]$dayStart) {
     }
     , $res
 }
-$script:lightReal = $null; $script:lightChJob = $null
+$script:lightReal = $null; $script:lightChJob = $null; $script:lightChAt = Get-Date
 # фактичний стан: останнє "світло зникло/з'явилося" у публічному Telegram-каналі (t.me/s/<канал>, токен не потрібен)
 function Read-LightChannel([string]$html) {
     $last = $null
@@ -894,13 +894,15 @@ function Update-Light {
     for ($i = 0; $i -lt 48; $i++) { $sg = $script:lightSegs[$i]; $sg.Fill = Br $lightColor[$today[$i]]; $sg.Opacity = $(if ($i -lt $idx) { 0.4 } else { 1 }) }
     Set-LightReal
 }
+function Start-LightChannelFetch {
+    $script:lightChAt = (Get-Date).AddSeconds([Math]::Max(20, [int]$cfg.lightChannelSeconds))
+    if (-not [string]$cfg.lightChannel -or $script:lightChJob) { return }
+    $script:lightChJob = Start-ThreadJob -ArgumentList ("https://t.me/s/" + [string]$cfg.lightChannel) -ScriptBlock { param($u) $r = Invoke-WebRequest $u -TimeoutSec 20 -UseBasicParsing; if ($r.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($r.Content) } else { [string]$r.Content } }
+}
 function Start-LightFetch {
     if ($script:lightJob) { return }
     $script:lightFetchAt = (Get-Date).AddMinutes([Math]::Max(5, [int]$cfg.lightMinutes))
     $url = "https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/$($cfg.lightRegion).json"
-    if ([string]$cfg.lightChannel -and -not $script:lightChJob) {
-        $script:lightChJob = Start-ThreadJob -ArgumentList ("https://t.me/s/" + [string]$cfg.lightChannel) -ScriptBlock { param($u) $r = Invoke-WebRequest $u -TimeoutSec 20 -UseBasicParsing; if ($r.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($r.Content) } else { [string]$r.Content } }
-    }
     $script:lightJob = Start-ThreadJob -ArgumentList $url -ScriptBlock { param($u) $r = Invoke-WebRequest $u -TimeoutSec 20 -UseBasicParsing; if ($r.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($r.Content) } else { [string]$r.Content } }
 }
 function Receive-LightChannel {
@@ -945,7 +947,7 @@ $timer.Add_Tick({
             if ($now.Date -ne $script:calDay) { $script:calOffset = 0; Update-Calendar }
             elseif ($script:calOffset -ne 0 -and ($now - $script:calTouched).TotalSeconds -gt 45) { $script:calOffset = 0; Update-Calendar }
             if ($script:tick % 2 -eq 0 -and (Test-Show 'gauges')) { Update-Stats }
-            if (Test-Show 'light') { Receive-LightFetch; Receive-LightChannel; if ($now -ge $script:lightFetchAt) { Start-LightFetch }; if ($script:tick % 20 -eq 0) { Update-Light } }
+            if (Test-Show 'light') { Receive-LightFetch; Receive-LightChannel; if ($now -ge $script:lightChAt) { Start-LightChannelFetch }; if ($now -ge $script:lightFetchAt) { Start-LightFetch }; if ($script:tick % 20 -eq 0) { Update-Light } }
             if ($script:tick % 3 -eq 0 -and (Test-Path $cfgPath) -and (Get-Item $cfgPath).LastWriteTimeUtc -ne $script:cfgStamp) { Log 'config змінено, перезапуск'; Restart-Widget }
             if ($script:tick % 10 -eq 0) { Update-Battery; if (-not $cfg.pinToDesktop -and $script:hwnd) { [void][DW]::SetWindowPos($script:hwnd, [IntPtr]1, 0, 0, 0, 0, 0x13); foreach ($mh in $script:mirrorHandles) { [void][DW]::SetWindowPos($mh, [IntPtr]1, 0, 0, 0, 0, 0x13) } } }
             if ($script:tick % 5 -eq 0) { Update-Drives }

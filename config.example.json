@@ -25,7 +25,7 @@
   "eventsMinutes": 15,
   "lightRegion": "kyiv-region",
   "lightQueue": "5.1",
-  "lightMinutes": 15,
+  "lightMinutes": 5,
   "lightChannel": "svitlobot_fot_svitlo",
   "show": {
     "clock": true,
@@ -36,5 +36,6 @@
     "battery": true,
     "gauges": true,
     "drives": true
-  }
+  },
+  "lightChannelSeconds": 60
 }
