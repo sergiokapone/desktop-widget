@@ -1258,7 +1258,14 @@ $iconPath = Join-Path $root 'icon.ico'
 $ni.Icon = if (Test-Path $iconPath) { $sz = [System.Windows.Forms.SystemInformation]::SmallIconSize; [System.Drawing.Icon]::new($iconPath, $sz.Width, $sz.Height) } else { [System.Drawing.SystemIcons]::Application }
 $ni.Text = 'Віджети на робочому столі'; $ni.Visible = $true
 $menu = [System.Windows.Forms.ContextMenuStrip]::new()
-$menu.Items.Add('Оновити погоду').add_Click({ $script:wxNext = Get-Date }) | Out-Null
+# «Оновити все»: погода, події календаря, світло (графік і стан з каналу), усі додаткові картки, диски й батарея
+$menu.Items.Add('Оновити все').add_Click({
+        $nw = Get-Date
+        $script:wxNext = $nw; $script:evNext = $nw; $script:lightFetchAt = $nw; $script:lightChAt = $nw
+        foreach ($k in @($script:extraNext.Keys)) { $script:extraNext[$k] = $nw }
+        foreach ($fn in 'Update-Light', 'Update-Battery', 'Update-Stats', 'Update-Drives', 'Update-Calendar') { try { & $fn } catch { Log "refresh ${fn}: $($_.Exception.Message)" } }
+        Log 'refresh all'
+    }) | Out-Null
 $menu.Items.Add('Відкрити config.json').add_Click({ Start-Process notepad.exe $cfgPath }) | Out-Null
 function Restart-Widget {
     $script:mutex.ReleaseMutex(); $ni.Visible = $false
