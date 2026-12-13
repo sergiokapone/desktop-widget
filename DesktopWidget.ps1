@@ -299,15 +299,18 @@ if ($isH) {
     Set-Variable -Name Stack2 -Value $w2 -Scope Script
 }
 # "лампочка на панелі": рамка картки червона (2) / жовта (1) / звичайна (0). Товщина 2 px, відступ зменшується на 1, тож розмір картки не міняється
-$script:warnOrig = @{}; $script:warnLvl = @{}
+$script:warnOrig = @{}; $script:warnLvl = @{}; $script:warnWant = @{}
 function Set-CardWarn($card, [int]$lvl) {
     if (-not $card) { return }
+    if ($card -isnot [Border]) { return }
+    $script:warnWant[$card] = $lvl
+    if ($script:editMode -and $lvl -eq 0) { $lvl = 3 }   # 3 = синя рамка режиму редагування
     if (-not $script:warnOrig.ContainsKey($card)) { $script:warnOrig[$card] = $card.Padding; $script:warnLvl[$card] = 0 }
     if ($script:warnLvl[$card] -eq $lvl) { return }
     $script:warnLvl[$card] = $lvl
     $o = $script:warnOrig[$card]
     if ($lvl -le 0) { $card.ClearValue([Border]::BorderBrushProperty); $card.BorderThickness = [Thickness]::new(1); $card.Padding = $o; return }
-    $card.BorderBrush = Br $(if ($lvl -ge 2) { '#FF5A4D' } else { '#FFB547' })
+    $card.BorderBrush = Br $(if ($lvl -ge 3) { '#4DA3FF' } elseif ($lvl -eq 2) { '#FF5A4D' } else { '#FFB547' })
     $card.BorderThickness = [Thickness]::new(2)
     $card.Padding = [Thickness]::new([Math]::Max(0, $o.Left - 1), [Math]::Max(0, $o.Top - 1), [Math]::Max(0, $o.Right - 1), [Math]::Max(0, $o.Bottom - 1))
 }
@@ -1093,6 +1096,7 @@ $timer.Add_Tick({
             elseif ($script:calOffset -ne 0 -and ($now - $script:calTouched).TotalSeconds -gt 45) { $script:calOffset = 0; Update-Calendar }
             if ($script:tick % 2 -eq 0 -and (Test-Show 'gauges')) { Update-Stats }
             if (Test-Show 'light') { Receive-LightFetch; Receive-LightChannel; if ($now -ge $script:lightChAt) { Start-LightChannelFetch }; if ($now -ge $script:lightFetchAt) { Start-LightFetch }; if ($script:tick % 20 -eq 0) { Update-Light } }
+            if ($script:editMode -and (Get-Date) -gt $script:editUntil) { $editItem.Checked = $false; Set-EditMode $false }
             if ($script:tick % 3 -eq 0 -and (Test-Path $cfgPath) -and (Get-Item $cfgPath).LastWriteTimeUtc -ne $script:cfgStamp) { Log 'config змінено, перезапуск'; Restart-Widget }
             # Win+D піднімає вікно робочого столу над усіма, що лежать знизу: на цей час віджет стає поверх усього
             if (-not $cfg.pinToDesktop -and $script:hwnd) {
@@ -1117,7 +1121,7 @@ function Update-Mirrors {
     try {
         foreach ($m in $script:mirrors) { $m.Close() }
         $script:mirrors.Clear(); $script:mirrorHandles = @()
-        if (-not [bool]$cfg.mirror -or -not $script:hwnd) { return }
+        if (-not [bool]$cfg.mirror -or -not $script:hwnd -or $script:editMode) { return }
         $dpi = [VisualTreeHelper]::GetDpi($win).DpiScaleX
         $cur = [System.Windows.Forms.Screen]::FromHandle($script:hwnd)
         $relX = [int]($win.Left * $dpi) - $cur.WorkingArea.Left; $relY = [int]($win.Top * $dpi) - $cur.WorkingArea.Top
@@ -1320,7 +1324,99 @@ function End-Drag {
 }
 $win.Add_MouseLeftButtonDown({ Start-Drag $win $script:hwnd })
 $win.Add_MouseMove({ Move-Drag })
-$win.Add_MouseLeftButtonUp({ End-Drag })# ---------- значок у треї ----------
+$win.Add_MouseLeftButtonUp({ End-Drag })# ---------- режим редагування: перетягування карток мишею ----------
+# Вмикається в меню «Вигляд» > «Перетягувати картки». Дублікати на інших моніторах на цей час закриваються;
+# тягни картку на іншу: синя половинка показує, куди вона стане (до / після). Кинути в порожню колонку - у кінець.
+# Само вимикається через 2 хв без дій.
+$script:editMode = $false; $script:cdrag = $null; $script:editUntil = [datetime]::MinValue
+$script:cardKeys = @{}
+foreach ($k in $script:cardMap.Keys) { $script:cardKeys[$script:cardMap[$k][1]] = $k }
+function Clear-DropHl {
+    $d = $script:cdrag; if (-not $d -or -not $d.hl) { return }
+    if ($null -ne $d.hlBg) { $d.hl.Background = $d.hlBg } else { $d.hl.ClearValue($(if ($d.hl -is [Border]) { [Border]::BackgroundProperty } else { [System.Windows.Controls.Panel]::BackgroundProperty })) }
+    $d.hl = $null; $d.hlBg = $null
+}
+function Set-DropHl($card, [bool]$before) {
+    $d = $script:cdrag
+    if ($d.hl -ne $card) { Clear-DropHl; $d.hl = $card; $d.hlBg = $card.Background }
+    $base = $(if ($d.hlBg -is [SolidColorBrush]) { $d.hlBg.Color } else { [Color]::FromArgb(0xC0, 0x12, 0x1C, 0x27) })
+    $acc = [Color]::FromArgb(0xB0, 0x4D, 0xA3, 0xFF)
+    $gb = [LinearGradientBrush]::new(); $gb.StartPoint = [Point]::new(0, 0); $gb.EndPoint = $(if ($isH) { [Point]::new(1, 0) } else { [Point]::new(0, 1) })
+    $ca = $(if ($before) { $acc } else { $base }); $cb = $(if ($before) { $base } else { $acc })
+    foreach ($st in @(@($ca, 0.0), @($ca, 0.5), @($cb, 0.5), @($cb, 1.0))) { [void]$gb.GradientStops.Add([GradientStop]::new($st[0], $st[1])) }
+    $card.Background = $gb
+}
+# що під мишею: картка (до/після) або порожня колонка
+function Get-DropTarget {
+    $pt = [System.Windows.Input.Mouse]::GetPosition($RootPanel)
+    foreach ($k in $script:order) {
+        if ($k -eq $script:cdrag.key) { continue }
+        $c = $script:cardMap[$k][1]; if ($c.Visibility -ne 'Visible' -or $c.ActualWidth -le 0) { continue }
+        $r = $c.TransformToVisual($RootPanel).TransformBounds([Rect]::new(0, 0, $c.ActualWidth, $c.ActualHeight))
+        if ($r.Contains($pt)) { return @{ key = $k; card = $c; before = $(if ($isH) { $pt.X -lt $r.Left + $r.Width / 2 } else { $pt.Y -lt $r.Top + $r.Height / 2 }) } }
+    }
+    foreach ($pn in @(@($Stack2, 'c2'), @($Stack, 'c1'))) {
+        $p = $pn[0]; if ($p.ActualWidth -le 0 -or $p.ActualHeight -le 0) { continue }
+        $r = $p.TransformToVisual($RootPanel).TransformBounds([Rect]::new(0, 0, $p.ActualWidth, $p.ActualHeight))
+        if ($r.Contains($pt)) { return @{ key = $null; col = $pn[1] } }
+    }
+    $null
+}
+function Test-HasLeftCol { foreach ($q in $script:cardMap.Keys) { if ((Get-CardCol $q) -eq 'c2' -and $script:cardMap[$q][1].Visibility -eq 'Visible') { return $true } }; $false }
+function Complete-CardDrop($t) {
+    $k = $script:cdrag.key; $hadLeft = Test-HasLeftCol
+    $script:order.Remove($k)
+    if ($t.key) {
+        $ti = $script:order.IndexOf($t.key); $ins = $(if ($t.before) { $ti } else { $ti + 1 })
+        $script:sideMap[$k] = $(if ((Get-CardCol $t.key) -eq 'c2') { 'left' } else { 'right' })
+    }
+    else {
+        $script:sideMap[$k] = $(if ($t.col -eq 'c2') { 'left' } else { 'right' })
+        $ins = 0; for ($i = 0; $i -lt $script:order.Count; $i++) { if ((Get-CardCol $script:order[$i]) -eq $t.col) { $ins = $i + 1 } }
+    }
+    $script:order.Insert($ins, $k)
+    foreach ($q in $script:cardMap.Keys) { if (-not $script:sideMap.ContainsKey($q)) { $script:sideMap[$q] = $(if ((Get-CardCol $q) -eq 'c2') { 'left' } else { 'right' }) } }
+    Save-Placement
+    foreach ($q in $script:sideItems.Keys) { $it = $script:sideItems[$q]; $it.Checked = ((Get-CardCol ($q.Split('|')[0])) -eq $(if ($q.Split('|')[1] -eq 'left') { 'c2' } else { 'c1' })) }
+    if ($hadLeft -ne (Test-HasLeftCol)) { Restart-Widget; return }
+    Set-CardOrder; $win.UpdateLayout(); Update-Fit; Update-OrdMenu $null
+}
+function Set-EditMode([bool]$on) {
+    $script:editMode = $on; $script:cdrag = $null
+    $script:editUntil = (Get-Date).AddMinutes(2)
+    foreach ($k in $script:cardMap.Keys) { $c = $script:cardMap[$k][1]; $c.Opacity = 1; Set-CardWarn $c ([int]$script:warnWant[$c]) }
+    Update-Mirrors
+    Log "edit mode: $on"
+}
+foreach ($k in $script:cardMap.Keys) {
+    $cd = $script:cardMap[$k][1]
+    $cd.add_PreviewMouseLeftButtonDown({ param($s, $e)
+            if (-not $script:editMode) { return }
+            $e.Handled = $true; $script:editUntil = (Get-Date).AddMinutes(2)
+            $script:cdrag = @{ key = $script:cardKeys[$s]; hl = $null; hlBg = $null; src = $s }
+            $s.Opacity = 0.5; [void]$s.CaptureMouse()
+        })
+    $cd.add_MouseMove({ param($s, $e)
+            if (-not $script:cdrag -or $script:cdrag.src -ne $s) { return }
+            try {
+                $t = Get-DropTarget
+                if ($t -and $t.key) { Set-DropHl $t.card $t.before } else { Clear-DropHl }
+            }
+            catch { Log "cardmove: $($_.Exception.Message)" }
+        })
+    $cd.add_MouseLeftButtonUp({ param($s, $e)
+            if (-not $script:cdrag -or $script:cdrag.src -ne $s) { return }
+            try {
+                $t = Get-DropTarget
+                Clear-DropHl; $s.ReleaseMouseCapture(); $s.Opacity = 1
+                if ($t) { Complete-CardDrop $t }
+                $script:cdrag = $null
+            }
+            catch { Log "carddrop: $($_.Exception.Message)"; $script:cdrag = $null; $s.Opacity = 1 }
+        })
+}
+
+# ---------- значок у треї ----------
 $ni = [System.Windows.Forms.NotifyIcon]::new()
 $iconPath = Join-Path $root 'icon.ico'
 $ni.Icon = if (Test-Path $iconPath) { $sz = [System.Windows.Forms.SystemInformation]::SmallIconSize; [System.Drawing.Icon]::new($iconPath, $sz.Width, $sz.Height) } else { [System.Drawing.SystemIcons]::Application }
@@ -1480,9 +1576,13 @@ foreach ($mo in @(@('vertical', 'Вертикальний'), @('horizontal', 'Г
     $mi.add_Click({ param($s, $e) if ((([string]$s.Tag) -eq 'horizontal') -ne [bool]$isH) { Switch-Layout } })
     [void]$modeMenu.DropDownItems.Add($mi)
 }
+$editItem = [System.Windows.Forms.ToolStripMenuItem]::new('Перетягувати картки'); $editItem.CheckOnClick = $true
+$editItem.ToolTipText = 'Тягни картки мишею: порядок і колонки запишуться самі. Дублікати на інших моніторах на цей час вимикаються'
+$editItem.add_Click({ Set-EditMode ([bool]$editItem.Checked) })
 $viewMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Вигляд')
 [void]$viewMenu.DropDownItems.Add($modeMenu); [void]$viewMenu.DropDownItems.Add($ordMenu)
 if ($monMenu) { [void]$viewMenu.DropDownItems.Add($monMenu) }
+[void]$viewMenu.DropDownItems.Add([System.Windows.Forms.ToolStripSeparator]::new()); [void]$viewMenu.DropDownItems.Add($editItem)
 $diskMenu = [System.Windows.Forms.ToolStripMenuItem]::new('Диски')
 [void]$diskMenu.DropDownItems.Add($listMenu); [void]$diskMenu.DropDownItems.Add($ledMenu)
 $restItem = [System.Windows.Forms.ToolStripMenuItem]::new('Перезапустити'); $restItem.add_Click({ Restart-Widget })
