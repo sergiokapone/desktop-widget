@@ -1,7 +1,8 @@
 ﻿# ExtraWidgets.ps1 - додаткові віджети (друга колонка зліва). Підключається з DesktopWidget.ps1 (dot-source),
 # тож бачить ті самі змінні ($win, $cfg, $root, $isH) і функції (Br, TB, Log, Format-Span, Test-Show).
 # Віджети: alert (повітряна тривога), air (повітря й УФ), rates (курс НБУ), net (мережа), moon (Місяць і день),
-#          phone (заряд телефона через ADB), procs (найважчі процеси), hist (цього дня в історії).
+#          phone (заряд телефона через ADB), procs (найважчі процеси), hist (наука цього дня), space (Сонце),
+#          media (зараз грає, через media-helper.ps1), tv (телевізор Samsung через tv.ps1).
 $script:extraCards = [ordered]@{}     # ключ -> @(назва, картка, заголовок)
 $script:extraNext = @{}               # ключ -> коли наступне завантаження
 $script:extraJobs = @{}
@@ -258,11 +259,7 @@ function Add-PhoneCard([string]$key, [string]$ip, [string]$name, [string]$serial
     $script:extraHandlers[$key] = [scriptblock]::Create("param(`$t) Update-PhoneCard '$key' `$t")
     $script:extraNext[$key] = Get-Date
 }
-function Set-PhoneVisible([string]$key, [bool]$on) {
-    $c = $script:extraCards[$key][1]
-    $new = $(if ($on -and (Test-Show $key)) { 'Visible' } else { 'Collapsed' })
-    if ($c.Visibility -ne $new) { $c.Visibility = $new; if ($script:placed) { $win.UpdateLayout(); Update-Fit; Update-Mirrors } }
-}
+function Set-PhoneVisible([string]$key, [bool]$on) { Set-ExtraVisible $key $on }
 function Start-PhoneFetch([string]$key) {
     $script:extraNext[$key] = (Get-Date).AddMinutes([Math]::Max(1, [int]$cfg.phoneMinutes))
     $ph = $script:phones[$key]
@@ -487,10 +484,254 @@ $script:extraHandlers['hist'] = {
     $script:extraCards['hist'][2].Text = 'Наука цього дня · ' + (Get-Date).ToString('d MMMM', $ukc)
     if ($script:histItems.Count) { Step-History $false } else { $hsYear.Text = ''; $hsText.Text = 'На цю дату в науці нічого відомого не знайшлось.' }
 }
+# ---------------- спільне: показати / сховати картку, що має сенс лише коли є дані (телефон, медіа, ТВ) ----------------
+function Set-ExtraVisible([string]$key, [bool]$on) {
+    $c = $script:extraCards[$key][1]
+    $new = $(if ($on -and (Test-Show $key)) { 'Visible' } else { 'Collapsed' })
+    if ($c.Visibility -ne $new) { $c.Visibility = $new; if ($script:placed) { $win.UpdateLayout(); Update-Fit; Update-Mirrors } }
+}
+function New-IconBtn([string]$glyph, [string]$tip, [scriptblock]$onClick, [double]$size = 14) {
+    $t = TB $glyph $size 'Normal' '#D5DEE7'; $t.FontFamily = 'Segoe MDL2 Assets'; $t.Cursor = [System.Windows.Input.Cursors]::Hand
+    $t.Margin = '0,0,0,0'; $t.Padding = '7,3,7,3'; $t.ToolTip = $tip; $t.Background = [Brushes]::Transparent; $t.VerticalAlignment = 'Center'
+    $t.Add_MouseEnter({ param($s, $e) $s.Foreground = Br '#FFFFFF'; $s.Background = Br '#22FFFFFF' })
+    $t.Add_MouseLeave({ param($s, $e) $s.Foreground = Br '#D5DEE7'; $s.Background = [Brushes]::Transparent })
+    $t.Add_PreviewMouseLeftButtonDown($onClick)
+    $t
+}
+
+# ---------------- зараз грає (системна панель медіа Windows: YouTube у браузері, AIMP, Spotify...) ----------------
+$mdArt = [System.Windows.Controls.Image]::new(); $mdArt.Width = 44; $mdArt.Height = 44; $mdArt.Stretch = 'UniformToFill'; $mdArt.Margin = '0,0,8,0'; $mdArt.VerticalAlignment = 'Top'
+$mdArt.Clip = [RectangleGeometry]::new([Rect]::new(0, 0, 44, 44), 5, 5)
+$mdTitle = TB '' 11 'SemiBold'; $mdTitle.TextWrapping = 'Wrap'; $mdTitle.TextTrimming = 'CharacterEllipsis'
+$mdTitle.LineStackingStrategy = 'BlockLineHeight'; $mdTitle.LineHeight = 14.5; $mdTitle.MaxHeight = 29.5   # рівно 2 рядки (емодзі в назві інакше роздуває рядок)
+$mdArtist = TB '' 9.5 'Normal'; $mdArtist.Opacity = 0.85; $mdArtist.TextTrimming = 'CharacterEllipsis'
+$mdApp = TB '' 9 'Normal'; $mdApp.Opacity = 0.55; $mdApp.TextTrimming = 'CharacterEllipsis'
+$mdTxt = [StackPanel]::new(); $mdTxt.VerticalAlignment = 'Center'; foreach ($x in $mdTitle, $mdArtist, $mdApp) { [void]$mdTxt.Children.Add($x) }
+$mdTop = [Grid]::new(); $mc0 = [ColumnDefinition]::new(); $mc0.Width = [GridLength]::Auto; [void]$mdTop.ColumnDefinitions.Add($mc0); [void]$mdTop.ColumnDefinitions.Add([ColumnDefinition]::new())
+[Grid]::SetColumn($mdTxt, 1); [void]$mdTop.Children.Add($mdArt); [void]$mdTop.Children.Add($mdTxt)
+# AIMP у системну медіапанель Windows не пише - для нього власний Remote API (працює і в PowerShell 7)
+if (-not ('AimpRemote' -as [type])) {
+    try { Add-Type -TypeDefinition @'
+using System;
+using System.IO.MemoryMappedFiles;
+using System.Runtime.InteropServices;
+// AIMP Remote API (apiRemote.h): вікно й спільна пам'ять "AIMP2_RemoteInfo"
+public static class AimpRemote {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, string w);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr res);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    const uint WM_AIMP_COMMAND = 0x400 + 0x75, WM_AIMP_PROPERTY = 0x400 + 0x77;
+    public static IntPtr Wnd() { return FindWindow("AIMP2_RemoteInfo", "AIMP2_RemoteInfo"); }
+    // 0 - зупинено, 1 - пауза, 2 - грає, -1 - AIMP не запущено
+    public static int State() {
+        IntPtr h = Wnd(); if (h == IntPtr.Zero) return -1;
+        IntPtr r; if (SendMessageTimeout(h, WM_AIMP_PROPERTY, (IntPtr)0x40, IntPtr.Zero, 2, 300, out r) == IntPtr.Zero) return -1;
+        return (int)r;
+    }
+    // позиція відтворення, мс (-1 - не вдалося)
+    public static int Position() {
+        IntPtr h = Wnd(); if (h == IntPtr.Zero) return -1;
+        IntPtr r; if (SendMessageTimeout(h, WM_AIMP_PROPERTY, (IntPtr)0x20, IntPtr.Zero, 2, 300, out r) == IntPtr.Zero) return -1;
+        return (int)r;
+    }
+    // 14 - пуск/пауза, 17 - наступний, 18 - попередній
+    public static void Cmd(int c) { IntPtr h = Wnd(); if (h != IntPtr.Zero) PostMessage(h, WM_AIMP_COMMAND, (IntPtr)c, IntPtr.Zero); }
+    // [альбом, виконавець, дата, файл, жанр, назва, тривалість мс] або null
+    public static string[] Info() {
+        try {
+            using (var mm = MemoryMappedFile.OpenExisting("AIMP2_RemoteInfo", MemoryMappedFileRights.Read))
+            using (var v = mm.CreateViewAccessor(0, 2048, MemoryMappedFileAccess.Read)) {
+                if (v.ReadInt32(4) == 0) return null;
+                int dur = v.ReadInt32(16);
+                var res = new string[7]; long pos = 88;
+                for (int i = 0; i < 6; i++) {
+                    int n = v.ReadInt32(40 + 4 * i); if (n < 0 || pos + 2L * n > 2048) return null;
+                    var ch = new char[n]; v.ReadArray(pos, ch, 0, n); res[i] = new string(ch); pos += 2L * n;
+                }
+                res[6] = dur.ToString();
+                return res;
+            }
+        } catch { return null; }
+    }
+}
+'@ } catch { Log "aimp api: $($_.Exception.Message)" }
+}
+$mdPos = [Grid]::new(); $mdPos.Height = 3; $mdPos.Margin = '0,6,0,0'
+$mdPosA = [ColumnDefinition]::new(); $mdPosB = [ColumnDefinition]::new(); [void]$mdPos.ColumnDefinitions.Add($mdPosA); [void]$mdPos.ColumnDefinitions.Add($mdPosB)
+$mdTrk = [Border]::new(); $mdTrk.Background = Br '#33FFFFFF'; $mdTrk.CornerRadius = 1.5; [Grid]::SetColumnSpan($mdTrk, 2)
+$mdFill = [Border]::new(); $mdFill.Background = Br '#3FA7FF'; $mdFill.CornerRadius = 1.5
+[void]$mdPos.Children.Add($mdTrk); [void]$mdPos.Children.Add($mdFill); $mdPos.Visibility = 'Collapsed'
+$script:mdCmdFile = Join-Path $env:TEMP "dw-media-cmd-$PID.txt"
+$script:mdSrc = ''; $script:mdSmtc = $null; $script:mdCoverDir = $null
+function Send-MediaCmd([string]$c) {
+    if ($script:mdSrc -eq 'aimp') { [AimpRemote]::Cmd($(switch ($c) { 'toggle' { 14 } 'next' { 17 } 'prev' { 18 } })); return }
+    try { [System.IO.File]::WriteAllText($script:mdCmdFile, $c) } catch { Log "media cmd: $($_.Exception.Message)" }
+}
+function Format-Hms([int]$ms) { $t = [TimeSpan]::FromMilliseconds([Math]::Max(0, $ms)); if ($t.TotalHours -ge 1) { '{0}:{1:00}:{2:00}' -f [int][Math]::Floor($t.TotalHours), $t.Minutes, $t.Seconds } else { '{0}:{1:00}' -f $t.Minutes, $t.Seconds } }
+function Set-MediaArtFile([string]$dir) {
+    if ($dir -eq $script:mdCoverDir) { return }
+    $script:mdCoverDir = $dir; $mdArt.Source = $null; $mdArt.Visibility = 'Collapsed'
+    if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { return }
+    $f = Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(cover|folder|front|album)\.(jpe?g|png)$' } | Select-Object -First 1
+    if (-not $f) { return }
+    try {
+        $bi = [System.Windows.Media.Imaging.BitmapImage]::new(); $bi.BeginInit(); $bi.StreamSource = [System.IO.MemoryStream]::new([System.IO.File]::ReadAllBytes($f.FullName))
+        $bi.DecodePixelWidth = 88; $bi.CacheOption = 'OnLoad'; $bi.EndInit(); $bi.Freeze(); $mdArt.Source = $bi; $mdArt.Visibility = 'Visible'
+    }
+    catch { }
+}
+$mdPrev = New-IconBtn ([string][char]0xE892) 'Попередній' { param($s, $e) $e.Handled = $true; Send-MediaCmd 'prev' }
+$mdPlay = New-IconBtn ([string][char]0xE768) 'Пуск / пауза' { param($s, $e) $e.Handled = $true; Send-MediaCmd 'toggle'; $mdPlay.Text = $(if ($mdPlay.Text -eq [string][char]0xE769) { [string][char]0xE768 } else { [string][char]0xE769 }) } 16
+$mdNext = New-IconBtn ([string][char]0xE893) 'Наступний' { param($s, $e) $e.Handled = $true; Send-MediaCmd 'next' }
+$mdBtns = [StackPanel]::new(); $mdBtns.Orientation = 'Horizontal'; $mdBtns.HorizontalAlignment = 'Center'; $mdBtns.Margin = '0,4,0,0'
+foreach ($x in $mdPrev, $mdPlay, $mdNext) { [void]$mdBtns.Children.Add($x) }
+$mdBody = [StackPanel]::new(); [void]$mdBody.Children.Add($mdTop); [void]$mdBody.Children.Add($mdPos); [void]$mdBody.Children.Add($mdBtns)
+Add-ExtraCard 'media' 'Зараз грає' $mdBody
+$script:extraCards['media'][1].Visibility = 'Collapsed'
+$script:mdProc = $null; $script:mdRead = $null; $script:mdStartAt = [datetime]::MinValue; $script:mdKey = ''
+function Start-MediaHelper {
+    $script:mdStartAt = (Get-Date).AddSeconds(30)
+    $hp = Join-Path $root 'media-helper.ps1'; if (-not (Test-Path -LiteralPath $hp)) { return }
+    try {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'),
+            "-NoProfile -ExecutionPolicy Bypass -File `"$hp`" -ParentPid $PID -CmdFile `"$($script:mdCmdFile)`"")
+        $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.CreateNoWindow = $true; $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+        $script:mdProc = [System.Diagnostics.Process]::Start($psi)
+        $script:mdRead = $script:mdProc.StandardOutput.ReadLineAsync()
+    }
+    catch { Log "media helper: $($_.Exception.Message)"; $script:mdProc = $null; $script:mdRead = $null }
+}
+function Get-AppLabel([string]$a) {
+    $a = ($a -split '!')[-1] -replace '\.exe$', ''
+    $a = ($a -split '\.')[-1]
+    switch -regex ($a) { '^chrome$' { 'Chrome' } '^msedge$' { 'Edge' } '^firefox$' { 'Firefox' } '^spotify' { 'Spotify' } '^aimp' { 'AIMP' } default { if ($a) { $a.Substring(0, 1).ToUpper() + $a.Substring(1) } else { '' } } }
+}
+function Receive-Media {
+    if (-not (Test-Show 'media')) { return }
+    if (-not $script:mdProc -or $script:mdProc.HasExited) {
+        if (-not ($script:mdRead -and -not $script:mdRead.IsCompleted) -and (Get-Date) -ge $script:mdStartAt) { Start-MediaHelper }
+        Show-Media; return
+    }
+    $state = $null
+    while ($script:mdRead -and $script:mdRead.IsCompleted) {
+        $ln = $script:mdRead.Result
+        if ($null -eq $ln) { $script:mdRead = $null; break }
+        if ($ln.StartsWith('{"art"')) {
+            try {
+                $a = $ln | ConvertFrom-Json
+                if ($a.key -eq $script:mdKey) {
+                    $bi = [System.Windows.Media.Imaging.BitmapImage]::new(); $bi.BeginInit(); $bi.StreamSource = [System.IO.MemoryStream]::new([Convert]::FromBase64String($a.art))
+                    $bi.DecodePixelWidth = 88; $bi.CacheOption = 'OnLoad'; $bi.EndInit(); $bi.Freeze()
+                    $mdArt.Source = $bi; $mdArt.Visibility = 'Visible'
+                }
+            }
+            catch { }
+        }
+        else { $state = $ln }
+        $script:mdRead = $script:mdProc.StandardOutput.ReadLineAsync()
+    }
+    if ($state) { try { $o = $state | ConvertFrom-Json; if ($o.error) { Log "media: $($o.error)" } else { $script:mdSmtc = $o } } catch { } }
+    Show-Media
+}
+# що показати: системна медіапанель, якщо там щось грає; інакше AIMP (грає або на паузі); інакше те, що на паузі в панелі
+function Show-Media {
+    $o = $script:mdSmtc
+    $smtcOn = ($o -and $o.on -and $o.title); $smtcPlay = ($smtcOn -and $o.playing)
+    $as = $(if ('AimpRemote' -as [type]) { [AimpRemote]::State() } else { -1 })
+    if (-not $smtcPlay -and $as -ge 1) {
+        $ai = [AimpRemote]::Info()
+        if ($ai) {
+            $script:mdSrc = 'aimp'
+            $title = $(if ($ai[5]) { $ai[5] } else { [System.IO.Path]::GetFileNameWithoutExtension($ai[3]) })
+            $k = "aimp|$title"
+            if ($k -ne $script:mdKey) { $script:mdKey = $k; $script:mdCoverDir = '?' }
+            Set-MediaArtFile ([System.IO.Path]::GetDirectoryName($ai[3]))
+            $mdTitle.Text = $title; $mdTitle.ToolTip = $ai[3]
+            $mdArtist.Text = $ai[1]; $mdArtist.Visibility = $(if ($ai[1]) { 'Visible' } else { 'Collapsed' })
+            $dur = [int]$ai[6]; $pos = [AimpRemote]::Position()
+            if ($dur -gt 0 -and $pos -ge 0) {
+                $fr = [Math]::Min(1.0, $pos / $dur)
+                $mdPosA.Width = [GridLength]::new([Math]::Max($fr, 0.001), 'Star'); $mdPosB.Width = [GridLength]::new([Math]::Max(1 - $fr, 0.001), 'Star'); $mdPos.Visibility = 'Visible'
+                $mdApp.Text = "AIMP · $(Format-Hms $pos) / $(Format-Hms $dur)"
+            }
+            else { $mdPos.Visibility = 'Collapsed'; $mdApp.Text = 'AIMP' }
+            $mdPlay.Text = $(if ($as -eq 2) { [string][char]0xE769 } else { [string][char]0xE768 })
+            $mdPrev.Opacity = 1; $mdNext.Opacity = 1
+            $script:extraCards['media'][2].Text = $(if ($as -eq 2) { 'Зараз грає' } else { 'На паузі' })
+            Set-ExtraVisible 'media' $true
+            return
+        }
+    }
+    if (-not $smtcOn) { $script:mdSrc = ''; Set-ExtraVisible 'media' $false; return }
+    $script:mdSrc = 'smtc'
+    $k = "$($o.app)|$($o.title)|$($o.artist)"
+    if ($k -ne $script:mdKey) { $script:mdKey = $k; $script:mdCoverDir = $null; $mdArt.Source = $null; $mdArt.Visibility = 'Collapsed' }
+    $mdTitle.Text = $o.title; $mdTitle.ToolTip = $o.title
+    $mdArtist.Text = $o.artist; $mdArtist.Visibility = $(if ($o.artist) { 'Visible' } else { 'Collapsed' })
+    $mdApp.Text = Get-AppLabel $o.app; $mdPos.Visibility = 'Collapsed'
+    $mdPlay.Text = $(if ($o.playing) { [string][char]0xE769 } else { [string][char]0xE768 })
+    $mdPrev.Opacity = $(if ($o.prev) { 1 } else { 0.3 }); $mdNext.Opacity = $(if ($o.next) { 1 } else { 0.3 })
+    $script:extraCards['media'][2].Text = $(if ($o.playing) { 'Зараз грає' } else { 'На паузі' })
+    Set-ExtraVisible 'media' $true
+}
+
+# ---------------- телевізор Samsung (Tizen): стан і пульт через tv.ps1 (див. D:\Programs\Utility\SamsungTV) ----------------
+# Картка є, лише якщо в config.json задано tvIp; видно її, поки телевізор увімкнений.
+$script:tvScript = [string]$cfg.tvScript
+if (-not $script:tvScript) { $script:tvScript = Join-Path (Split-Path $root) 'SamsungTV\tv.ps1' }
+$script:tvOn = ([string]$cfg.tvIp) -and (Test-Path -LiteralPath $script:tvScript)
+if ($script:tvOn) {
+    $tvName = TB 'Телевізор' 11 'SemiBold'; $tvName.TextTrimming = 'CharacterEllipsis'
+    $tvInfo = TB '' 9.5 'Normal'; $tvInfo.Opacity = 0.75; $tvInfo.TextTrimming = 'CharacterEllipsis'
+    $script:tvPend = @{ key = $null; n = 0 }
+    $script:tvTimer = [System.Windows.Threading.DispatcherTimer]::new(); $script:tvTimer.Interval = [TimeSpan]::FromMilliseconds(450)
+    function Invoke-TvSend($p) {
+        if (-not $p.key) { return }
+        try {
+            Start-Process (Get-Process -Id $PID).Path -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$($script:tvScript)`"", '-Ip', [string]$cfg.tvIp, '-Keys', $p.key, '-Repeat', $p.n, '-DelayMs', 150
+            Log "tv: $($p.key) x$($p.n)"
+        }
+        catch { Log "tv send: $($_.Exception.Message)" }
+        if ($p.key -eq 'KEY_POWER') { $script:extraNext['tv'] = (Get-Date).AddSeconds(6) }
+    }
+    $script:tvTimer.Add_Tick({ $script:tvTimer.Stop(); $p = $script:tvPend; $script:tvPend = @{ key = $null; n = 0 }; Invoke-TvSend $p })
+    # кілька натискань поспіль (гучність) збираються в один виклик: tv.ps1 щоразу заново під'єднується до ТВ
+    function Send-TvKey([string]$k) {
+        $script:tvTimer.Stop()
+        if ($script:tvPend.key -eq $k) { $script:tvPend.n++ }
+        else { Invoke-TvSend $script:tvPend; $script:tvPend = @{ key = $k; n = 1 } }
+        $script:tvTimer.Start()
+    }
+    $tvBtns = [StackPanel]::new(); $tvBtns.Orientation = 'Horizontal'; $tvBtns.HorizontalAlignment = 'Center'; $tvBtns.Margin = '0,4,0,0'
+    foreach ($b in @(
+            @([char]0xE738, 'Тихіше', 'KEY_VOLDOWN'), @([char]0xE710, 'Гучніше', 'KEY_VOLUP'), @([char]0xE74F, 'Без звуку', 'KEY_MUTE'),
+            @([char]0xE80F, 'Головний екран', 'KEY_HOME'), @([char]0xE7E8, 'Вимкнути телевізор', 'KEY_POWER'))) {
+        $bt = New-IconBtn ([string]$b[0]) $b[1] { param($s, $e) $e.Handled = $true; Send-TvKey ([string]$s.Tag) }
+        $bt.Tag = $b[2]; [void]$tvBtns.Children.Add($bt)
+    }
+    $tvBody = [StackPanel]::new(); foreach ($x in $tvName, $tvInfo, $tvBtns) { [void]$tvBody.Children.Add($x) }
+    Add-ExtraCard 'tv' 'Телевізор' $tvBody
+    $script:extraCards['tv'][1].Visibility = 'Collapsed'
+    $script:extraStart['tv'] = {
+        $script:extraNext['tv'] = (Get-Date).AddSeconds(20)
+        Start-ExtraJob 'tv' { param($u) try { (Invoke-WebRequest $u -TimeoutSec 3 -UseBasicParsing).Content } catch { 'OFF' } } @("http://$($cfg.tvIp):8001/api/v2/")
+    }
+    $script:extraHandlers['tv'] = {
+        param($t)
+        $d = $null; if ($t -and $t -ne 'OFF') { try { $d = ($t | ConvertFrom-Json).device } catch { } }
+        if (-not $d -or [string]$d.PowerState -ne 'on') { Set-ExtraVisible 'tv' $false; $script:extraNext['tv'] = (Get-Date).AddSeconds(30); return }
+        $tvName.Text = [System.Net.WebUtility]::HtmlDecode([string]$d.name)
+        $tvInfo.Text = "$($d.modelName) · увімкнений"
+        Set-ExtraVisible 'tv' $true
+    }
+    $script:extraNext['tv'] = Get-Date
+}
+
 # ---------------- спільні: ширина, початок, тік ----------------
 foreach ($k in 'alert', 'air', 'rates', 'hist', 'space') { $script:extraNext[$k] = Get-Date }
 function Update-ExtraTick($now) {
     Receive-ExtraJobs
+    Receive-Media
     foreach ($k in @($script:extraNext.Keys)) {
         if (-not (Test-Show $k)) { continue }
         if ($now -ge $script:extraNext[$k]) { $stt = $script:extraStart[$k]; & $stt }

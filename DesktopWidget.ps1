@@ -34,7 +34,7 @@ $cfg = [ordered]@{
     calendars = @(); eventsDays = 7; eventsMax = 0; eventsMinutes = 15
     lightRegion = 'kyiv-region'; lightQueue = '5.1'; lightMinutes = 5; lightChannel = 'svitlobot_fot_svitlo'; lightChannelSeconds = 300
     alertRegion = 'м. Київ'; alertSeconds = 60; airMinutes = 30; rates = @('USD', 'EUR'); ratesMinutes = 60; pingHost = '1.1.1.1'
-    adbPath = ''; phoneName = ''; phoneIp = ''; phoneMinutes = 2
+    adbPath = ''; phoneName = ''; phoneIp = ''; phoneMinutes = 2; tvIp = ''; tvScript = ''
     show = [ordered]@{ clock = $true; weather = $true; calendar = $true; date = $true; battery = $true; light = $true; gauges = $true; drives = $true }
 }
 if (Test-Path $cfgPath) {
@@ -1638,7 +1638,7 @@ foreach ($mit in @($viewMenu, $diskMenu, $lockItem, [System.Windows.Forms.ToolSt
 [void]$menu.Items.Insert(1, [System.Windows.Forms.ToolStripSeparator]::new())
 # значки біля карток у меню
 $script:iconMap = @{ clock = '🕒'; light = '💡'; weather = '⛅'; calendar = '📅'; date = '📜'; battery = '🔋'; gauges = '📊'; drives = '💾'
-    alert = '🚨'; air = '🍃'; rates = '💰'; net = '🌐'; moon = '🌙'; phone = '📱'; space = '☀'; procs = '⚙'; hist = '🔬' }
+    alert = '🚨'; air = '🍃'; rates = '💰'; net = '🌐'; moon = '🌙'; phone = '📱'; space = '☀'; procs = '⚙'; hist = '🔬'; media = '🎵'; tv = '📺' }
 function New-MenuIcon([string]$ch) {
     # кольорові значки Twemoji з папки icons (CC-BY 4.0); якщо файлу нема - чорно-біле емодзі через WPF
     $png = Join-Path (Join-Path $PSScriptRoot 'icons') ([char]::ConvertToUtf32($ch, 0).ToString('x') + '.png')

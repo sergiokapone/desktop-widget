@@ -44,7 +44,9 @@
     "phone": true,
     "procs": true,
     "hist": true,
-    "space": true
+    "space": true,
+    "media": true,
+    "tv": true
   },
   "lightChannelSeconds": 300,
   "alertRegion": "м. Київ",
@@ -60,5 +62,7 @@
   "phoneName": "",
   "phoneMinutes": 2,
   "phoneIp": "",
-  "phones": []
+  "phones": [],
+  "tvIp": "",
+  "tvScript": ""
 }
