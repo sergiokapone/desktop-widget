@@ -1,4 +1,4 @@
-# Малює icon.ico (годинник на синьому тлі) кількох розмірів. Запуск: pwsh make-icon.ps1
+﻿# Малює icon.ico (годинник на синьому тлі) кількох розмірів. Запуск: pwsh make-icon.ps1
 Add-Type -AssemblyName System.Drawing
 $sizes = 16, 20, 24, 32, 48, 64, 256
 function New-IconBitmap([int]$s) {

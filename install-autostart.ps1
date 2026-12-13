@@ -1,4 +1,4 @@
-# Автозапуск віджета з Windows: ярлик у папці Startup поточного користувача (вона на C:, тому
+﻿# Автозапуск віджета з Windows: ярлик у папці Startup поточного користувача (вона на C:, тому
 # _Restore\RestoreExtra.ps1 desktopwidget викликає цей скрипт і після перевстановлення Windows).
 #   install-autostart.ps1           створити/оновити ярлик (можна запускати повторно)
 #   install-autostart.ps1 -Remove   прибрати автозапуск

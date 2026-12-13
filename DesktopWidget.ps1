@@ -1,4 +1,4 @@
-using namespace System.Windows
+﻿using namespace System.Windows
 using namespace System.Windows.Controls
 using namespace System.Windows.Media
 using namespace System.Windows.Shapes

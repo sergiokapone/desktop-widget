@@ -1,3 +1,4 @@
 @echo off
-rem Запуск віджетів на робочому столі (без вікна консолі). Налаштування: config.json поруч.
-start "" pwsh -STA -NoProfile -WindowStyle Hidden -File "%~dp0DesktopWidget.ps1"
+rem Desktop widget launcher (no console window). Settings: config.json next to this file.
+rem Prefers PowerShell 7 (pwsh), falls back to Windows PowerShell 5.1.
+where pwsh >nul 2>nul && (start "" pwsh -STA -NoProfile -WindowStyle Hidden -File "%~dp0DesktopWidget.ps1") || (start "" powershell -STA -NoProfile -WindowStyle Hidden -File "%~dp0DesktopWidget.ps1")

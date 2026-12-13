@@ -19,4 +19,5 @@
 - Порядок карток: меню трею «Порядок віджетів» (Вище/Нижче) або `"order": ["clock","light","weather","calendar","date","battery","gauges","drives"]` у config.json.
 - Стан світла береться з публічного Telegram-каналу (`lightChannel`, напр. `svitlobot_fot_svitlo`; порожньо = лише графік).
 - Дублікати на інших моніторах теж можна перетягувати. Якщо вміст вищий за екран, стовпчик сам стискається по висоті.
-- Потрібен PowerShell 7 (`winget install Microsoft.PowerShell`).
+- Працює на PowerShell 7 і на вбудованому Windows PowerShell 5.1 (`DesktopWidget.cmd` бере pwsh, а за його відсутності powershell). Скрипти збережені в UTF-8 з BOM: так їх читає й 5.1. Якщо редагуєте, зберігайте з BOM.
+
