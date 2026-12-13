@@ -77,6 +77,12 @@ public static class DW {
   [DllImport("kernel32.dll")] public static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
   [StructLayout(LayoutKind.Sequential)] public struct MEM { public uint len; public uint load; public ulong totPhys, availPhys, totPage, availPage, totVirt, availVirt, availExt; }
   [DllImport("kernel32.dll")] public static extern bool GlobalMemoryStatusEx(ref MEM m);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+  public static bool DesktopShown() {
+    var sb = new System.Text.StringBuilder(64); GetClassName(GetForegroundWindow(), sb, 64);
+    string c = sb.ToString(); return c == "WorkerW" || c == "Progman";
+  }
   public static IntPtr FindWorkerW() {
     IntPtr prog = FindWindow("Progman", null); IntPtr r;
     SendMessageTimeout(prog, 0x052C, IntPtr.Zero, IntPtr.Zero, 0, 1000, out r);
@@ -1003,7 +1009,16 @@ $timer.Add_Tick({
             if ($script:tick % 2 -eq 0 -and (Test-Show 'gauges')) { Update-Stats }
             if (Test-Show 'light') { Receive-LightFetch; Receive-LightChannel; if ($now -ge $script:lightChAt) { Start-LightChannelFetch }; if ($now -ge $script:lightFetchAt) { Start-LightFetch }; if ($script:tick % 20 -eq 0) { Update-Light } }
             if ($script:tick % 3 -eq 0 -and (Test-Path $cfgPath) -and (Get-Item $cfgPath).LastWriteTimeUtc -ne $script:cfgStamp) { Log 'config змінено, перезапуск'; Restart-Widget }
-            if ($script:tick % 10 -eq 0) { Update-Battery; if (-not $cfg.pinToDesktop -and $script:hwnd) { [void][DW]::SetWindowPos($script:hwnd, [IntPtr]1, 0, 0, 0, 0, 0x13); foreach ($mh in $script:mirrorHandles) { [void][DW]::SetWindowPos($mh, [IntPtr]1, 0, 0, 0, 0, 0x13) } } }
+            # Win+D піднімає вікно робочого столу над усіма, що лежать знизу: на цей час віджет стає поверх усього
+            if (-not $cfg.pinToDesktop -and $script:hwnd) {
+                $ds = [DW]::DesktopShown()
+                if ($ds -ne $script:deskUp) {
+                    $script:deskUp = $ds; $za = $(if ($ds) { [IntPtr](-1) } else { [IntPtr]1 })
+                    [void][DW]::SetWindowPos($script:hwnd, $za, 0, 0, 0, 0, 0x13)
+                    foreach ($mh in $script:mirrorHandles) { [void][DW]::SetWindowPos($mh, $za, 0, 0, 0, 0, 0x13) }
+                }
+            }
+            if ($script:tick % 10 -eq 0) { Update-Battery; if (-not $cfg.pinToDesktop -and $script:hwnd -and -not $script:deskUp) { [void][DW]::SetWindowPos($script:hwnd, [IntPtr]1, 0, 0, 0, 0, 0x13); foreach ($mh in $script:mirrorHandles) { [void][DW]::SetWindowPos($mh, [IntPtr]1, 0, 0, 0, 0, 0x13) } } }
             if ($script:tick % 5 -eq 0) { Update-Drives }
             if ($now -ge $script:wxNext -and (Test-Show 'weather')) { Update-Weather }
             Update-ExtraTick $now
