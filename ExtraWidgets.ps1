@@ -237,7 +237,7 @@ $script:adb = ''
 foreach ($cand in @([string]$cfg.adbPath, (Join-Path $root 'platform-tools\adb.exe'))) { if ($cand -and (Test-Path $cand)) { $script:adb = $cand; break } }
 if (-not $script:adb) { $gc = Get-Command adb.exe -ErrorAction SilentlyContinue; if ($gc) { $script:adb = $gc.Source } }
 $script:phones = [ordered]@{}
-function Add-PhoneCard([string]$key, [string]$ip, [string]$name) {
+function Add-PhoneCard([string]$key, [string]$ip, [string]$name, [string]$serial = '') {
     $bar = [Border]::new(); $bar.Width = 36; $bar.Height = 14; $bar.BorderBrush = Br '#A9B7C6'; $bar.BorderThickness = 1.5; $bar.CornerRadius = 3; $bar.Margin = '0,0,8,0'; $bar.VerticalAlignment = 'Center'
     $fill = [Border]::new(); $fill.HorizontalAlignment = 'Left'; $fill.Width = 1; $fill.CornerRadius = 1.5; $fill.Margin = '1'
     $bolt = [Path]::new(); $bolt.Data = [Geometry]::Parse('M 7,0 L 0,9 L 4.5,9 L 3,16 L 11,6 L 6.5,6 L 9,0 Z'); $bolt.Fill = Br '#FFFFFF'; $bolt.Stroke = Br '#1B2733'; $bolt.StrokeThickness = 0.8
@@ -253,7 +253,7 @@ function Add-PhoneCard([string]$key, [string]$ip, [string]$name) {
     # картка з'являється лише коли телефон підключений (поки не відповів - прихована)
     $script:extraCards[$key][1].Visibility = 'Collapsed'
     $cacheName = $(if ($ip) { 'last-phone-port-' + ($ip -replace '[^0-9.]', '') + '.txt' } else { 'last-phone-port.txt' })
-    $script:phones[$key] = @{ ip = $ip; name = $name; pct = $pct; txt = $txt; fill = $fill; bolt = $bolt; l2 = $l2; l3 = $l3; l4 = $l4; cache = (Join-Path $root $cacheName) }
+    $script:phones[$key] = @{ ip = $ip; serial = $serial; name = $name; pct = $pct; txt = $txt; fill = $fill; bolt = $bolt; l2 = $l2; l3 = $l3; l4 = $l4; cache = (Join-Path $root $cacheName) }
     $script:extraStart[$key] = [scriptblock]::Create("Start-PhoneFetch '$key'")
     $script:extraHandlers[$key] = [scriptblock]::Create("param(`$t) Update-PhoneCard '$key' `$t")
     $script:extraNext[$key] = Get-Date
@@ -267,19 +267,27 @@ function Start-PhoneFetch([string]$key) {
     $script:extraNext[$key] = (Get-Date).AddMinutes([Math]::Max(1, [int]$cfg.phoneMinutes))
     $ph = $script:phones[$key]
     Start-ExtraJob $key {
-        param($adb, $ip, $cache)
+        param($adb, $ip, $cache, $serial)
         # adb довго вважає «підключеним» телефон, у якого вимкнули налагодження: перевіряємо, чи порт справді відповідає, інакше розриваємо
         function Test-Port([string]$h, [int]$pt) { $c = [System.Net.Sockets.TcpClient]::new(); try { $t = $c.ConnectAsync($h, $pt); [void]$t.Wait(800); $c.Connected } catch { $false } finally { $c.Dispose() } }
         function Get-Dev {
-            $all = @(& $adb devices 2>$null | Select-Object -Skip 1 | Where-Object { $_ -match '\sdevice$' } | ForEach-Object { ($_ -split '\s+')[0] } | Where-Object { (-not $ip) -or $_ -like "${ip}:*" })
+            $all = @(& $adb devices 2>$null | Select-Object -Skip 1 | Where-Object { $_ -match '\sdevice$' } | ForEach-Object { ($_ -split '\s+')[0] })
             $live = @()
             foreach ($sr in $all) {
-                if ($sr -match '^(.+):(\d+)$') { if (Test-Port $Matches[1] ([int]$Matches[2])) { $live += $sr } else { & $adb disconnect $sr 2>$null | Out-Null } }
-                else { $live += $sr }
+                if ($serial -and $sr -ne $serial -and -not ($sr -like "${ip}:*" -and $ip)) { continue }
+                if ($sr -match '^(.+):(\d+)$') {
+                    if ($ip -and $Matches[1] -ne $ip -and -not $serial) { continue }
+                    if (Test-Port $Matches[1] ([int]$Matches[2])) { $live += $sr } else { & $adb disconnect $sr 2>$null | Out-Null }
+                }
+                else {
+                    # USB: з телефона беремо Wi-Fi адресу й порівнюємо з заданою (або беремо за серійником / якщо адресу не задано)
+                    if ($serial -or -not $ip) { $live += $sr; continue }
+                    $wl = (& $adb -s $sr shell 'ip -4 addr show wlan0' 2>$null) -join ' '
+                    if ($wl -match "inet\s+$([regex]::Escape($ip))/") { $live += $sr }
+                }
             }
             $live
-        }
-        $devs = Get-Dev
+        }        $devs = Get-Dev
         # бездротове налагодження: порт змінюється при кожному вмиканні - пробуємо запам'ятований, потім скануємо порти телефона
         if (-not $devs.Count -and $ip) {
             $port = $null
@@ -298,7 +306,7 @@ function Start-PhoneFetch([string]$key) {
         $cmd = 'getprop ro.product.model; echo @@BAT; dumpsys battery; echo @@WIFI; dumpsys wifi | grep -m1 mWifiInfo; echo @@TEL; dumpsys telephony.registry | grep -E ''mServiceState=|mSignalStrength='' | head -4; echo @@BS; dumpsys batterystats | grep -i -m4 ''time remaining'''
         foreach ($s in $devs) { $o = (& $adb -s $s shell $cmd 2>$null) -join "`n"; if ($o -match 'level:\s*\d+') { return $o } }
         'NODEV'
-    } @($script:adb, [string]$ph.ip, [string]$ph.cache)
+    } @($script:adb, [string]$ph.ip, [string]$ph.cache, [string]$ph.serial)
 }
 function Update-PhoneCard([string]$key, [string]$t) {
     $ph = $script:phones[$key]
@@ -345,11 +353,11 @@ function Update-PhoneCard([string]$key, [string]$t) {
 }
 # список телефонів: phones = [{ip, name}, ...]; якщо немає - один із phoneIp/phoneName
 $plist = @()
-if ($cfg['phones']) { foreach ($pp in @($cfg['phones'])) { $plist += , @([string]$pp.ip, [string]$pp.name) } }
+if ($cfg['phones']) { foreach ($pp in @($cfg['phones'])) { $plist += , @([string]$pp.ip, [string]$pp.name, [string]$pp.serial) } }
 elseif ($script:adb) { $plist += , @([string]$cfg.phoneIp, [string]$cfg.phoneName) }
 if (-not $script:adb) { $plist = @() }
 $pi = 0
-foreach ($pe in $plist) { $pi++; Add-PhoneCard $(if ($pi -eq 1) { 'phone' } else { "phone$pi" }) $pe[0] $pe[1] }
+foreach ($pe in $plist) { $pi++; Add-PhoneCard $(if ($pi -eq 1) { 'phone' } else { "phone$pi" }) $pe[0] $pe[1] $(if ($pe.Count -gt 2) { $pe[2] } else { '' }) }
 
 # ---------------- Сонце й космічна погода (NASA SDO + NOAA SWPC, без ключа) ----------------
 $spImg = [System.Windows.Controls.Image]::new(); $spImg.Width = 120; $spImg.Height = 120; $spImg.Cursor = 'Hand'; $spImg.HorizontalAlignment = 'Center'
