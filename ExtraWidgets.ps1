@@ -116,7 +116,7 @@ $script:extraHandlers['rates'] = {
     $curAll = $(if ($o.cur.PSObject.Properties['value']) { $o.cur.value } else { $o.cur })
     $prevAll = $(if ($o.prev -and $o.prev.PSObject.Properties['value']) { $o.prev.value } else { $o.prev })
     $rtList.Children.Clear()
-    $date = ''
+    $date = ''; $anyMetal = $false
     foreach ($cc in @($cfg.rates)) {
         $cur = @($curAll) | Where-Object { $_.cc -eq $cc } | Select-Object -First 1
         if (-not $cur) { continue }
@@ -124,19 +124,24 @@ $script:extraHandlers['rates'] = {
         $pv = @($prevAll) | Where-Object { $_.cc -eq $cc } | Select-Object -First 1
         $g = [Grid]::new(); $g.Margin = '0,1,0,1'
         foreach ($w in [GridLength]::Auto, [GridLength]::new(1, 'Star'), [GridLength]::Auto) { $cd = [ColumnDefinition]::new(); $cd.Width = $w; $g.ColumnDefinitions.Add($cd) }
-        $n = TB $cc 11 'SemiBold' '#9FB6CC'; $n.Width = 34
-        $r = TB (Fmt $cur.rate '0.00') 13 'SemiBold'; $r.HorizontalAlignment = 'Right'; $r.Margin = '0,0,5,0'; [Grid]::SetColumn($r, 1)
+        # дорогоцінні метали НБУ дає за тройську унцію (31,1035 г): показуємо за грам
+        $mt = @{ XAU = @('Au', 'Золото'); XAG = @('Ag', 'Срібло'); XPT = @('Pt', 'Платина'); XPD = @('Pd', 'Паладій') }[[string]$cc]
+        $k = $(if ($mt) { 1 / 31.1035 } else { 1 })
+        $rf = $(if ($mt -and [double]$cur.rate * $k -lt 100) { '0.0' } elseif ($mt) { '#,##0' } else { '0.00' })
+        $anyMetal = $anyMetal -or [bool]$mt
+        $n = TB $(if ($mt) { $mt[0] } else { $cc }) 11 'SemiBold' '#9FB6CC'; $n.Width = 34; if ($mt) { $n.ToolTip = "$($mt[1]), грн за грам" }
+        $r = TB (Fmt ([double]$cur.rate * $k) $rf) 13 'SemiBold'; $r.HorizontalAlignment = 'Right'; $r.Margin = '0,0,5,0'; [Grid]::SetColumn($r, 1)
         [void]$g.Children.Add($n); [void]$g.Children.Add($r)
         if ($pv) {
-            $dl = [double]$cur.rate - [double]$pv.rate
-            if ([Math]::Abs($dl) -ge 0.005) {
-                $ar = TB ($(if ($dl -gt 0) { '▲' } else { '▼' }) + (Fmt ([Math]::Abs($dl)) '0.00')) 9 'Normal' $(if ($dl -gt 0) { '#FF8A7A' } else { '#7FD39A' }); $ar.VerticalAlignment = 'Center'; $ar.Width = 44
+            $dl = ([double]$cur.rate - [double]$pv.rate) * $k
+            if ([Math]::Abs($dl) -ge $(if ($mt) { 0.05 } else { 0.005 })) {
+                $ar = TB ($(if ($dl -gt 0) { '▲' } else { '▼' }) + (Fmt ([Math]::Abs($dl)) $(if ($mt) { '#,##0.#' } else { '0.00' }))) 9 'Normal' $(if ($dl -gt 0) { '#FF8A7A' } else { '#7FD39A' }); $ar.VerticalAlignment = 'Center'; $ar.Width = 44
                 [Grid]::SetColumn($ar, 2); [void]$g.Children.Add($ar)
             }
         }
         [void]$rtList.Children.Add($g)
     }
-    $script:extraCards['rates'][2].Text = 'Курс НБУ' + $(if ($date) { " · $date" } else { '' })
+    $script:extraCards['rates'][2].Text = 'Курс НБУ' + $(if ($date) { " · $date" } else { '' }) + $(if ($anyMetal) { ' · мет. ₴/г' } else { '' })
 }
 
 # ---------------- мережа: швидкість, пінг ----------------
