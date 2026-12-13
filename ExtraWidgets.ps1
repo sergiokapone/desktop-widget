@@ -241,7 +241,10 @@ $phFill = [Border]::new(); $phFill.HorizontalAlignment = 'Left'; $phFill.Width =
 $phPct = TB '--' 18 'Light'; $phTxt = TB 'Телефон' 9.5 'Normal'; $phTxt.Opacity = 0.85
 $phSt = [StackPanel]::new(); $phSt.VerticalAlignment = 'Center'; [void]$phSt.Children.Add($phPct); [void]$phSt.Children.Add($phTxt)
 $phBody = [StackPanel]::new(); $phBody.Orientation = 'Horizontal'; [void]$phBody.Children.Add($phBar); [void]$phBody.Children.Add($phSt)
-Add-ExtraCard 'phone' $(if ([string]$cfg.phoneName) { "Телефон · $($cfg.phoneName)" } else { 'Телефон' }) $phBody
+$phL2 = TB '' 9.5 'Normal'; $phL3 = TB '' 9.5 'Normal'; $phL4 = TB '' 9.5 'Normal'
+foreach ($tb in $phL2, $phL3, $phL4) { $tb.Opacity = 0.85; $tb.TextTrimming = 'CharacterEllipsis'; $tb.Margin = '0,3,0,0' }
+$phWrap = [StackPanel]::new(); foreach ($c in $phBody, $phL2, $phL3, $phL4) { [void]$phWrap.Children.Add($c) }
+Add-ExtraCard 'phone' $(if ([string]$cfg.phoneName) { "Телефон · $($cfg.phoneName)" } else { 'Телефон' }) $phWrap
 # картка телефона з'являється лише коли він підключений (поки не відповів - прихована)
 $script:extraCards['phone'][1].Visibility = 'Collapsed'
 function Set-PhoneVisible([bool]$on) {
@@ -270,7 +273,8 @@ $script:extraStart['phone'] = {
                 }
             }
         }
-        foreach ($s in $devs) { $o = (& $adb -s $s shell dumpsys battery 2>$null) -join "`n"; if ($o -match 'level:\s*\d+') { return $o } }
+        $cmd = 'dumpsys battery; echo @@WIFI; dumpsys wifi | grep -m1 mWifiInfo; echo @@TEL; dumpsys telephony.registry | grep -E ''mServiceState=|mSignalStrength='' | head -4; echo @@BS; dumpsys batterystats | grep -i -m4 ''time remaining'''
+        foreach ($s in $devs) { $o = (& $adb -s $s shell $cmd 2>$null) -join "`n"; if ($o -match 'level:\s*\d+') { return $o } }
         'NODEV'
     } @($script:adb, [string]$cfg.phoneIp, (Join-Path $root 'last-phone-port.txt'))
 }
@@ -285,6 +289,29 @@ $script:extraHandlers['phone'] = {
     $phPct.Text = "$lv%"
     $phFill.Width = [Math]::Max(1, 31 * $lv / 100)
     $phFill.Background = Br $(if ($stc -eq 2 -or $plug) { '#47A8FF' } elseif ($lv -le [int]$cfg.batLow) { '#FF5A4D' } elseif ($lv -le [int]$cfg.batWarn) { '#FFB547' } else { '#47C97A' })
+    # скільки лишилось / до повного заряду, напруга, макс. струм
+    $vv = $(if ($t -match '(?m)^\s*voltage:\s*(\d+)') { [double]$Matches[1] / 1000 } else { 0 })
+    $tr = ''
+    if ($t -match '(?i)(charge|battery|discharge) time remaining:\s*\+?(?:(\d+)d)?\s*(?:(\d+)h)?\s*(?:(\d+)m)?') {
+        $mins = 1440 * [int]$Matches[2] + 60 * [int]$Matches[3] + [int]$Matches[4]
+        if ($mins -gt 0) { $tr = $(if ($stc -eq 2 -or $plug) { 'до повного ' } else { 'ще ' }) + (Format-Span $mins) }
+    }
+    $mc = $(if ($t -match 'Max charging current:\s*(\d+)') { [double]$Matches[1] / 1e6 } else { 0 })
+    $l2 = @($tr); if ($vv -gt 0) { $l2 += "$(Fmt $vv '0.00') В" }; if ($mc -gt 0.05) { $l2 += "до $(Fmt $mc '0.0') А" }
+    $phL2.Text = (($l2 | Where-Object { $_ }) -join ' · ')
+    # зв'язок: Wi-Fi і стільниковий
+    $phL3.Text = $(if ($t -match 'SSID:\s*"([^"]*)".*?RSSI:\s*(-?\d+)') { "Wi-Fi $($Matches[1]) · $($Matches[2]) дБм" } else { 'Wi-Fi не підключено' })
+    $tel = ''
+    if ($t -match '(?s)@@TEL(.*?)@@BS') {
+        $ts = $Matches[1]
+        $opm = [regex]::Matches($ts, 'mOperatorAlphaLong=([^,}]+)') | Where-Object { $_.Groups[1].Value -ne 'null' } | Select-Object -First 1
+        if ($opm) {
+            $tech = $(if ($ts -match 'getRilVoiceRadioTechnology=\d+\((\w+)\)') { $Matches[1] } else { '' })
+            $lvl = $(if ($ts -match 'mSignalStrength=.*?level=(\d)') { $Matches[1] } else { '' })
+            $tel = $opm.Groups[1].Value + $(if ($tech -and $tech -ne 'Unknown') { " · $tech" } else { '' }) + $(if ($lvl -ne '') { " · сигнал $lvl/4" } else { '' })
+        }
+    }
+    $phL4.Text = $(if ($tel) { $tel } else { 'Мобільна мережа: немає' })
     $phTxt.Text = $(if ($stc -eq 5) { 'Заряджено' } elseif ($stc -eq 2 -or $plug) { 'Заряджається' } else { 'Від батареї' }) + $(if ($null -ne $tp) { " · $(Fmt $tp '0.#')°" } else { '' })
 }
 
