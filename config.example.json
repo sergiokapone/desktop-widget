@@ -59,5 +59,6 @@
   "adbPath": "",
   "phoneName": "",
   "phoneMinutes": 2,
-  "phoneIp": ""
+  "phoneIp": "",
+  "phones": []
 }

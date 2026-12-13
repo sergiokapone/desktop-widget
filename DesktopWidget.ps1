@@ -1163,6 +1163,7 @@ function Update-Fit {
     if ($isH -or -not $script:hwnd) { return }
     foreach ($c in $Stack2.Children) { $c.MinHeight = 0 }
     foreach ($c in $Stack.Children) { $c.MinHeight = 0 }
+    $script:inFit = $true   # зміни розміру, які викликає сама підгонка, не повинні запускати її знову
     $dpi = [VisualTreeHelper]::GetDpi($win).DpiScaleX
     $wa = [System.Windows.Forms.Screen]::FromHandle($script:hwnd).WorkingArea
     $RootPanel.LayoutTransform = [Transform]::Identity
@@ -1174,8 +1175,11 @@ function Update-Fit {
         $sc = $availH / $hpx
         $RootPanel.LayoutTransform = [ScaleTransform]::new($sc, $sc)
         $win.Width = $win.Width * $sc; $win.UpdateLayout()
+        $script:fitH = $RootPanel.ActualHeight   # висота ПІСЛЯ масштабу, інакше SizeChanged зациклює підгонку
         Log "refit: scale=$([Math]::Round($sc,2))"
     }
+    $script:fitH = $RootPanel.ActualHeight
+    $script:inFit = $false
     [void](Update-ColFill)
 }
 # висота вмісту змінилась (диски, події, віджети, підключили флешку...) - підганяємо масштаб заново
@@ -1184,7 +1188,7 @@ $script:fitH = 0
 $script:fillBusy = $false
 $colFillHandler = { if ($script:placed -and -not $isH -and -not $script:fillBusy) { $script:fillBusy = $true; [void]$win.Dispatcher.BeginInvoke([Action] { try { if (Update-ColFill) { Update-Mirrors } } finally { $script:fillBusy = $false } }) } }
 $Stack2.add_SizeChanged($colFillHandler); $Stack.add_SizeChanged($colFillHandler)
-$RootPanel.add_SizeChanged({ if ($script:placed -and [Math]::Abs($RootPanel.ActualHeight - $script:fitH) -gt 1) { [void]$win.Dispatcher.BeginInvoke([Action] { Update-Fit; Update-Mirrors }) } })
+$RootPanel.add_SizeChanged({ if ($script:placed -and -not $script:inFit -and [Math]::Abs($RootPanel.ActualHeight - $script:fitH) -gt 1) { [void]$win.Dispatcher.BeginInvoke([Action] { Update-Fit; Update-Mirrors }) } })
 # ---------- посадка на робочий стіл ----------
 $script:placed = $false
 $win.Add_ContentRendered({

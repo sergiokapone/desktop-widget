@@ -232,34 +232,43 @@ function Update-Moon {
 }
 Update-Moon
 
-# ---------------- телефон через ADB ----------------
+# ---------------- телефони через ADB (кожен телефон - окрема картка; phones у config.json або phoneIp/phoneName) ----------------
 $script:adb = ''
 foreach ($cand in @([string]$cfg.adbPath, (Join-Path $root 'platform-tools\adb.exe'))) { if ($cand -and (Test-Path $cand)) { $script:adb = $cand; break } }
 if (-not $script:adb) { $gc = Get-Command adb.exe -ErrorAction SilentlyContinue; if ($gc) { $script:adb = $gc.Source } }
-$phBar = [Border]::new(); $phBar.Width = 36; $phBar.Height = 14; $phBar.BorderBrush = Br '#A9B7C6'; $phBar.BorderThickness = 1.5; $phBar.CornerRadius = 3; $phBar.Margin = '0,0,8,0'; $phBar.VerticalAlignment = 'Center'
-$phFill = [Border]::new(); $phFill.HorizontalAlignment = 'Left'; $phFill.Width = 1; $phFill.CornerRadius = 1.5; $phFill.Margin = '1'
-$phBolt = [Path]::new(); $phBolt.Data = [Geometry]::Parse('M 7,0 L 0,9 L 4.5,9 L 3,16 L 11,6 L 6.5,6 L 9,0 Z'); $phBolt.Fill = Br '#FFFFFF'; $phBolt.Stroke = Br '#1B2733'; $phBolt.StrokeThickness = 0.8
-$phBolt.StrokeLineJoin = 'Round'; $phBolt.Stretch = 'Fill'; $phBolt.Width = 8; $phBolt.Height = 11; $phBolt.HorizontalAlignment = 'Center'; $phBolt.VerticalAlignment = 'Center'; $phBolt.Visibility = 'Collapsed'
-$phGrid = [Grid]::new(); [void]$phGrid.Children.Add($phFill); [void]$phGrid.Children.Add($phBolt); $phBar.Child = $phGrid
-$phPct = TB '--' 18 'Light'; $phTxt = TB 'Телефон' 9.5 'Normal'; $phTxt.Opacity = 0.85
-$phSt = [StackPanel]::new(); $phSt.VerticalAlignment = 'Center'; [void]$phSt.Children.Add($phPct); [void]$phSt.Children.Add($phTxt)
-$phBody = [StackPanel]::new(); $phBody.Orientation = 'Horizontal'; [void]$phBody.Children.Add($phBar); [void]$phBody.Children.Add($phSt)
-$phL2 = TB '' 9.5 'Normal'; $phL3 = TB '' 9.5 'Normal'; $phL4 = TB '' 9.5 'Normal'
-foreach ($tb in $phL2, $phL3, $phL4) { $tb.Opacity = 0.85; $tb.TextTrimming = 'CharacterEllipsis'; $tb.Margin = '0,3,0,0' }
-$phWrap = [StackPanel]::new(); foreach ($c in $phBody, $phL2, $phL3, $phL4) { [void]$phWrap.Children.Add($c) }
-Add-ExtraCard 'phone' $(if ([string]$cfg.phoneName) { "Телефон · $($cfg.phoneName)" } else { 'Телефон' }) $phWrap
-# картка телефона з'являється лише коли він підключений (поки не відповів - прихована)
-$script:extraCards['phone'][1].Visibility = 'Collapsed'
-function Set-PhoneVisible([bool]$on) {
-    $c = $script:extraCards['phone'][1]
-    $new = $(if ($on -and (Test-Show 'phone')) { 'Visible' } else { 'Collapsed' })
+$script:phones = [ordered]@{}
+function Add-PhoneCard([string]$key, [string]$ip, [string]$name) {
+    $bar = [Border]::new(); $bar.Width = 36; $bar.Height = 14; $bar.BorderBrush = Br '#A9B7C6'; $bar.BorderThickness = 1.5; $bar.CornerRadius = 3; $bar.Margin = '0,0,8,0'; $bar.VerticalAlignment = 'Center'
+    $fill = [Border]::new(); $fill.HorizontalAlignment = 'Left'; $fill.Width = 1; $fill.CornerRadius = 1.5; $fill.Margin = '1'
+    $bolt = [Path]::new(); $bolt.Data = [Geometry]::Parse('M 7,0 L 0,9 L 4.5,9 L 3,16 L 11,6 L 6.5,6 L 9,0 Z'); $bolt.Fill = Br '#FFFFFF'; $bolt.Stroke = Br '#1B2733'; $bolt.StrokeThickness = 0.8
+    $bolt.StrokeLineJoin = 'Round'; $bolt.Stretch = 'Fill'; $bolt.Width = 8; $bolt.Height = 11; $bolt.HorizontalAlignment = 'Center'; $bolt.VerticalAlignment = 'Center'; $bolt.Visibility = 'Collapsed'
+    $grid = [Grid]::new(); [void]$grid.Children.Add($fill); [void]$grid.Children.Add($bolt); $bar.Child = $grid
+    $pct = TB '--' 18 'Light'; $txt = TB 'Телефон' 9.5 'Normal'; $txt.Opacity = 0.85
+    $st = [StackPanel]::new(); $st.VerticalAlignment = 'Center'; [void]$st.Children.Add($pct); [void]$st.Children.Add($txt)
+    $top = [StackPanel]::new(); $top.Orientation = 'Horizontal'; [void]$top.Children.Add($bar); [void]$top.Children.Add($st)
+    $l2 = TB '' 9.5 'Normal'; $l3 = TB '' 9.5 'Normal'; $l4 = TB '' 9.5 'Normal'
+    foreach ($tb in $l2, $l3, $l4) { $tb.Opacity = 0.85; $tb.TextTrimming = 'CharacterEllipsis'; $tb.Margin = '0,3,0,0' }
+    $wrap = [StackPanel]::new(); foreach ($c in $top, $l2, $l3, $l4) { [void]$wrap.Children.Add($c) }
+    Add-ExtraCard $key $(if ($name) { "Телефон · $name" } else { 'Телефон' }) $wrap
+    # картка з'являється лише коли телефон підключений (поки не відповів - прихована)
+    $script:extraCards[$key][1].Visibility = 'Collapsed'
+    $cacheName = $(if ($ip) { 'last-phone-port-' + ($ip -replace '[^0-9.]', '') + '.txt' } else { 'last-phone-port.txt' })
+    $script:phones[$key] = @{ ip = $ip; name = $name; pct = $pct; txt = $txt; fill = $fill; bolt = $bolt; l2 = $l2; l3 = $l3; l4 = $l4; cache = (Join-Path $root $cacheName) }
+    $script:extraStart[$key] = [scriptblock]::Create("Start-PhoneFetch '$key'")
+    $script:extraHandlers[$key] = [scriptblock]::Create("param(`$t) Update-PhoneCard '$key' `$t")
+    $script:extraNext[$key] = Get-Date
+}
+function Set-PhoneVisible([string]$key, [bool]$on) {
+    $c = $script:extraCards[$key][1]
+    $new = $(if ($on -and (Test-Show $key)) { 'Visible' } else { 'Collapsed' })
     if ($c.Visibility -ne $new) { $c.Visibility = $new; if ($script:placed) { $win.UpdateLayout(); Update-Fit; Update-Mirrors } }
 }
-$script:extraStart['phone'] = {
-    $script:extraNext['phone'] = (Get-Date).AddMinutes([Math]::Max(1, [int]$cfg.phoneMinutes))
-    Start-ExtraJob 'phone' {
+function Start-PhoneFetch([string]$key) {
+    $script:extraNext[$key] = (Get-Date).AddMinutes([Math]::Max(1, [int]$cfg.phoneMinutes))
+    $ph = $script:phones[$key]
+    Start-ExtraJob $key {
         param($adb, $ip, $cache)
-        function Get-Dev { @(& $adb devices 2>$null | Select-Object -Skip 1 | Where-Object { $_ -match '\sdevice$' } | ForEach-Object { ($_ -split '\s+')[0] }) }
+        function Get-Dev { @(& $adb devices 2>$null | Select-Object -Skip 1 | Where-Object { $_ -match '\sdevice$' } | ForEach-Object { ($_ -split '\s+')[0] } | Where-Object { (-not $ip) -or $_ -like "${ip}:*" }) }
         $devs = Get-Dev
         # бездротове налагодження: порт змінюється при кожному вмиканні - пробуємо запам'ятований, потім скануємо порти телефона
         if (-not $devs.Count -and $ip) {
@@ -276,35 +285,41 @@ $script:extraStart['phone'] = {
                 }
             }
         }
-        $cmd = 'dumpsys battery; echo @@WIFI; dumpsys wifi | grep -m1 mWifiInfo; echo @@TEL; dumpsys telephony.registry | grep -E ''mServiceState=|mSignalStrength='' | head -4; echo @@BS; dumpsys batterystats | grep -i -m4 ''time remaining'''
+        $cmd = 'getprop ro.product.model; echo @@BAT; dumpsys battery; echo @@WIFI; dumpsys wifi | grep -m1 mWifiInfo; echo @@TEL; dumpsys telephony.registry | grep -E ''mServiceState=|mSignalStrength='' | head -4; echo @@BS; dumpsys batterystats | grep -i -m4 ''time remaining'''
         foreach ($s in $devs) { $o = (& $adb -s $s shell $cmd 2>$null) -join "`n"; if ($o -match 'level:\s*\d+') { return $o } }
         'NODEV'
-    } @($script:adb, [string]$cfg.phoneIp, (Join-Path $root 'last-phone-port.txt'))
+    } @($script:adb, [string]$ph.ip, [string]$ph.cache)
 }
-$script:extraHandlers['phone'] = {
-    param($t)
-    if ($t -notmatch 'level:\s*(\d+)') { $phPct.Text = '--'; $phTxt.Text = 'Не підключено'; $phFill.Width = 1; $phBolt.Visibility = 'Collapsed'; if ([string]$cfg.phoneIp) { $script:extraNext['phone'] = (Get-Date).AddMinutes(5) }; Set-PhoneVisible $false; return }
-    Set-PhoneVisible $true
+function Update-PhoneCard([string]$key, [string]$t) {
+    $ph = $script:phones[$key]
+    if ($t -notmatch 'level:\s*(\d+)') {
+        $ph.pct.Text = '--'; $ph.txt.Text = 'Не підключено'; $ph.fill.Width = 1; $ph.bolt.Visibility = 'Collapsed'
+        if ($ph.ip) { $script:extraNext[$key] = (Get-Date).AddMinutes(5) }
+        Set-PhoneVisible $key $false; return
+    }
+    Set-PhoneVisible $key $true
     $lv = [int]$Matches[1]
+    if (-not $ph.name -and $t -match '^\s*([^\r\n@][^\r\n]*)') { $script:extraCards[$key][2].Text = 'Телефон · ' + $Matches[1].Trim() }
     $stc = $(if ($t -match 'status:\s*(\d+)') { [int]$Matches[1] } else { 0 })
     $plug = ($t -match '(AC|USB|Wireless) powered:\s*true')
+    $chg = ($stc -eq 2 -or $plug)
     $tp = $(if ($t -match 'temperature:\s*(\d+)') { [int]$Matches[1] / 10 } else { $null })
-    $phPct.Text = "$lv%"
-    $phBolt.Visibility = $(if ($stc -eq 2 -or $plug) { 'Visible' } else { 'Collapsed' })
-    $phFill.Width = [Math]::Max(1, 31 * $lv / 100)
-    $phFill.Background = Br $(if ($stc -eq 2 -or $plug) { '#47A8FF' } elseif ($lv -le [int]$cfg.batLow) { '#FF5A4D' } elseif ($lv -le [int]$cfg.batWarn) { '#FFB547' } else { '#47C97A' })
+    $ph.pct.Text = "$lv%"
+    $ph.bolt.Visibility = $(if ($chg) { 'Visible' } else { 'Collapsed' })
+    $ph.fill.Width = [Math]::Max(1, 31 * $lv / 100)
+    $ph.fill.Background = Br $(if ($chg) { '#47A8FF' } elseif ($lv -le [int]$cfg.batLow) { '#FF5A4D' } elseif ($lv -le [int]$cfg.batWarn) { '#FFB547' } else { '#47C97A' })
     # скільки лишилось / до повного заряду, напруга, макс. струм
     $vv = $(if ($t -match '(?m)^\s*voltage:\s*(\d+)') { [double]$Matches[1] / 1000 } else { 0 })
     $tr = ''
     if ($t -match '(?i)(charge|battery|discharge) time remaining:\s*\+?(?:(\d+)d)?\s*(?:(\d+)h)?\s*(?:(\d+)m)?') {
         $mins = 1440 * [int]$Matches[2] + 60 * [int]$Matches[3] + [int]$Matches[4]
-        if ($mins -gt 0) { $tr = $(if ($stc -eq 2 -or $plug) { 'до повного ' } else { 'ще ' }) + (Format-Span $mins) }
+        if ($mins -gt 0) { $tr = $(if ($chg) { 'до повного ' } else { 'ще ' }) + (Format-Span $mins) }
     }
     $mc = $(if ($t -match 'Max charging current:\s*(\d+)') { [double]$Matches[1] / 1e6 } else { 0 })
     $l2 = @($tr); if ($vv -gt 0) { $l2 += "$(Fmt $vv '0.00') В" }; if ($mc -gt 0.05) { $l2 += "до $(Fmt $mc '0.0') А" }
-    $phL2.Text = (($l2 | Where-Object { $_ }) -join ' · ')
+    $ph.l2.Text = (($l2 | Where-Object { $_ }) -join ' · ')
     # зв'язок: Wi-Fi і стільниковий
-    $phL3.Text = $(if ($t -match 'SSID:\s*"([^"]*)".*?RSSI:\s*(-?\d+)') { "Wi-Fi $($Matches[1]) · $($Matches[2]) дБм" } else { 'Wi-Fi не підключено' })
+    $ph.l3.Text = $(if ($t -match 'SSID:\s*"([^"]*)".*?RSSI:\s*(-?\d+)') { "Wi-Fi $($Matches[1]) · $($Matches[2]) дБм" } else { 'Wi-Fi не підключено' })
     $tel = ''
     if ($t -match '(?s)@@TEL(.*?)@@BS') {
         $ts = $Matches[1]
@@ -315,9 +330,16 @@ $script:extraHandlers['phone'] = {
             $tel = $opm.Groups[1].Value + $(if ($tech -and $tech -ne 'Unknown') { " · $tech" } else { '' }) + $(if ($lvl -ne '') { " · сигнал $lvl/4" } else { '' })
         }
     }
-    $phL4.Text = $(if ($tel) { $tel } else { 'Мобільна мережа: немає' })
-    $phTxt.Text = $(if ($stc -eq 5) { 'Заряджено' } elseif ($stc -eq 2 -or $plug) { 'Заряджається' } else { 'Від батареї' }) + $(if ($null -ne $tp) { " · $(Fmt $tp '0.#')°" } else { '' })
+    $ph.l4.Text = $(if ($tel) { $tel } else { 'Мобільна мережа: немає' })
+    $ph.txt.Text = $(if ($stc -eq 5) { 'Заряджено' } elseif ($chg) { 'Заряджається' } else { 'Від батареї' }) + $(if ($null -ne $tp) { " · $(Fmt $tp '0.#')°" } else { '' })
 }
+# список телефонів: phones = [{ip, name}, ...]; якщо немає - один із phoneIp/phoneName
+$plist = @()
+if ($cfg['phones']) { foreach ($pp in @($cfg['phones'])) { $plist += , @([string]$pp.ip, [string]$pp.name) } }
+elseif ($script:adb) { $plist += , @([string]$cfg.phoneIp, [string]$cfg.phoneName) }
+if (-not $script:adb) { $plist = @() }
+$pi = 0
+foreach ($pe in $plist) { $pi++; Add-PhoneCard $(if ($pi -eq 1) { 'phone' } else { "phone$pi" }) $pe[0] $pe[1] }
 
 # ---------------- Сонце й космічна погода (NASA SDO + NOAA SWPC, без ключа) ----------------
 $spImg = [System.Windows.Controls.Image]::new(); $spImg.Width = 120; $spImg.Height = 120; $spImg.Cursor = 'Hand'; $spImg.HorizontalAlignment = 'Center'
@@ -445,7 +467,7 @@ $script:extraHandlers['hist'] = {
     if ($script:histItems.Count) { Step-History $false } else { $hsYear.Text = ''; $hsText.Text = 'На цю дату в науці нічого відомого не знайшлось.' }
 }
 # ---------------- спільні: ширина, початок, тік ----------------
-foreach ($k in 'alert', 'air', 'rates', 'phone', 'hist', 'space') { $script:extraNext[$k] = Get-Date }
+foreach ($k in 'alert', 'air', 'rates', 'hist', 'space') { $script:extraNext[$k] = Get-Date }
 function Update-ExtraTick($now) {
     Receive-ExtraJobs
     foreach ($k in @($script:extraNext.Keys)) {
