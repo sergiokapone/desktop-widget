@@ -265,6 +265,13 @@ function Start-PhoneFetch([string]$key) {
     $ph = $script:phones[$key]
     Start-ExtraJob $key {
         param($adb, $ip, $cache, $serial)
+        # стан у кеш-файлі: порт / апаратний серійник / остання IP / MAC. Телефон впізнаємо за серійником, а не за IP:
+        # роутер може видати іншу адресу, тоді шукаємо її за MAC у таблиці ARP
+        $st = @(if (Test-Path $cache) { Get-Content $cache -ErrorAction SilentlyContinue })
+        $port = [string]$st[0]; $hw = [string]$st[1]; $lastIp = [string]$st[2]; $mac = [string]$st[3]
+        $ips = @(@($lastIp, $ip) | Where-Object { $_ } | Select-Object -Unique)
+        function Get-Hw([string]$sr) { ((& $adb -s $sr shell getprop ro.serialno 2>$null) -join '').Trim() }
+        function Get-Arp { foreach ($l in @(& arp.exe -a 2>$null)) { if ($l -match '^\s*(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f]{2}(?:-[0-9a-f]{2}){5})\s') { , @($Matches[1], $Matches[2]) } } }
         # adb довго вважає «підключеним» телефон, у якого вимкнули налагодження: перевіряємо, чи порт справді відповідає, інакше розриваємо
         function Test-Port([string]$h, [int]$pt) { $c = [System.Net.Sockets.TcpClient]::new(); try { $t = $c.ConnectAsync($h, $pt); [void]$t.Wait(800); $c.Connected } catch { $false } finally { $c.Dispose() } }
         function Get-Dev {
@@ -273,37 +280,62 @@ function Start-PhoneFetch([string]$key) {
             $all = @(& $adb devices 2>$null | Select-Object -Skip 1 | Where-Object { $_ -match '\sdevice$' } | ForEach-Object { ($_ -split '\s+')[0] })
             $live = @()
             foreach ($sr in $all) {
-                if ($serial -and $sr -ne $serial -and -not ($sr -like "${ip}:*" -and $ip)) { continue }
+                if ($serial -and $sr -eq $serial) { $live += $sr; continue }
                 if ($sr -match '^(.+):(\d+)$') {
-                    if ($ip -and $Matches[1] -ne $ip -and -not $serial) { continue }
-                    if (Test-Port $Matches[1] ([int]$Matches[2])) { $live += $sr } else { & $adb disconnect $sr 2>$null | Out-Null }
+                    $h = $Matches[1]; $pt = [int]$Matches[2]
+                    # серійник відомий - вирішує лише він (на старій IP може вже бути інший телефон); інакше - за IP
+                    if ($hw) { $ok = ((Get-Hw $sr) -eq $hw) } else { $ok = (($ips -contains $h) -or -not $ips.Count) }
+                    if (-not $ok) { continue }
+                    if (Test-Port $h $pt) { $live += $sr } else { & $adb disconnect $sr 2>$null | Out-Null }
                 }
                 else {
-                    # USB: з телефона беремо Wi-Fi адресу й порівнюємо з заданою (або беремо за серійником / якщо адресу не задано)
-                    if ($serial -or -not $ip) { $live += $sr; continue }
+                    # USB: за серійником; якщо його ще не знаємо - за Wi-Fi адресою телефона
+                    if ($hw) { if ((Get-Hw $sr) -eq $hw) { $live += $sr }; continue }
+                    if (-not $ips.Count) { $live += $sr; continue }
                     $wl = (& $adb -s $sr shell 'ip -4 addr show wlan0' 2>$null) -join ' '
-                    if ($wl -match "inet\s+$([regex]::Escape($ip))/") { $live += $sr }
+                    foreach ($x in $ips) { if ($wl -match "inet\s+$([regex]::Escape($x))/") { $live += $sr; break } }
                 }
             }
             $live
-        }        $devs = Get-Dev
-        # бездротове налагодження: порт змінюється при кожному вмиканні - пробуємо запам'ятований, потім скануємо порти телефона
-        if (-not $devs.Count -and $ip) {
-            $port = $null
-            if (Test-Path $cache) { $port = (Get-Content $cache -ErrorAction SilentlyContinue | Select-Object -First 1) }
-            if ($port) { & $adb connect "${ip}:$port" 2>$null | Out-Null; $devs = Get-Dev }
-            if (-not $devs.Count) {
-                :scan for ($st = 1024; $st -lt 65536; $st += 2000) {
-                    $en = [Math]::Min($st + 1999, 65535); $cl = @(); $ts = @()
-                    foreach ($pt in $st..$en) { $c = [System.Net.Sockets.TcpClient]::new(); $cl += , @($pt, $c); $ts += $c.ConnectAsync($ip, $pt) }
+        }
+        $devs = @(Get-Dev)
+        if (-not $devs.Count -and $ips.Count) {
+            # IP змінилась? шукаємо MAC телефона в ARP; якщо нема - «простукуємо» підмережу, щоб таблиця заповнилась
+            if ($mac) {
+                $nip = @(Get-Arp | Where-Object { $_[1] -eq $mac } | ForEach-Object { $_[0] })
+                if (-not $nip.Count) {
+                    $pre = $ips[0] -replace '\.\d+$', '.'; $pts = @()
+                    foreach ($i in 1..254) { $pts += ([System.Net.NetworkInformation.Ping]::new()).SendPingAsync("$pre$i", 400) }
+                    try { [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$pts, 1500) } catch { }
+                    $nip = @(Get-Arp | Where-Object { $_[1] -eq $mac } | ForEach-Object { $_[0] })
+                }
+                $ips = @(@($nip) + $ips | Select-Object -Unique)
+            }
+            # бездротове налагодження: порт змінюється при кожному вмиканні - пробуємо запам'ятований, потім скануємо порти
+            :byip foreach ($x in $ips) {
+                if ($port) { & $adb connect "${x}:$port" 2>$null | Out-Null; $devs = @(Get-Dev); if ($devs.Count) { break byip } }
+                for ($sp = 1024; $sp -lt 65536; $sp += 2000) {
+                    $en = [Math]::Min($sp + 1999, 65535); $cl = @(); $ts = @()
+                    foreach ($pt in $sp..$en) { $c = [System.Net.Sockets.TcpClient]::new(); $cl += , @($pt, $c); $ts += $c.ConnectAsync($x, $pt) }
                     try { [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$ts, 500) } catch { }
                     $found = @(); foreach ($e in $cl) { if ($e[1].Connected) { $found += $e[0] }; $e[1].Dispose() }
-                    foreach ($pt in $found) { & $adb connect "${ip}:$pt" 2>$null | Out-Null; $devs = Get-Dev; if ($devs.Count) { Set-Content $cache $pt -ErrorAction SilentlyContinue; break scan } }
+                    foreach ($pt in $found) { & $adb connect "${x}:$pt" 2>$null | Out-Null; $devs = @(Get-Dev); if ($devs.Count) { break byip } }
                 }
             }
         }
         $cmd = 'getprop ro.product.model; echo @@BAT; dumpsys battery; echo @@WIFI; dumpsys wifi | grep -m1 mWifiInfo; echo @@TEL; dumpsys telephony.registry | grep -E ''mServiceState=|mSignalStrength='' | head -4; echo @@BS; dumpsys batterystats | grep -i -m4 ''time remaining'''
-        foreach ($s in $devs) { $o = (& $adb -s $s shell $cmd 2>$null) -join "`n"; if ($o -match 'level:\s*\d+') { return $o } }
+        foreach ($s in $devs) {
+            $o = (& $adb -s $s shell $cmd 2>$null) -join "`n"
+            if ($o -notmatch 'level:\s*\d+') { continue }
+            # запам'ятовуємо, де і хто: наступного разу знайдемо навіть на новій IP
+            try {
+                $nh = Get-Hw $s; if (-not $nh) { $nh = $hw }
+                if ($s -match '^(.+):(\d+)$') { $port = $Matches[2]; $lastIp = $Matches[1]; $m2 = @(Get-Arp | Where-Object { $_[0] -eq $lastIp } | ForEach-Object { $_[1] }); if ($m2.Count) { $mac = $m2[0] } }
+                $nv = @($port, $nh, $lastIp, $mac)
+                if (($nv -join '|') -ne ($st -join '|')) { Set-Content $cache $nv -ErrorAction SilentlyContinue }
+            } catch { }
+            return $o
+        }
         'NODEV'
     } @($script:adb, [string]$ph.ip, [string]$ph.cache, [string]$ph.serial)
 }
