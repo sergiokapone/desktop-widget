@@ -720,7 +720,8 @@ if ($script:tvOn) {
     function Invoke-TvSend($p) {
         if (-not $p.key) { return }
         try {
-            Start-Process (Get-Process -Id $PID).Path -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$($script:tvScript)`"", '-Ip', [string]$cfg.tvIp, '-Keys', $p.key, '-Repeat', $p.n, '-DelayMs', 150
+            $th = $(if ((Get-Process -Id $PID).Name -match '^pwsh') { (Get-Process -Id $PID).Path } else { $pc = Get-Command pwsh.exe -ErrorAction SilentlyContinue; if ($pc) { $pc.Source } else { (Get-Process -Id $PID).Path } })   # tv.ps1 надійно працює лише в PowerShell 7 (у 5.1 ТВ мовчить)
+            $tvIp = [string]$cfg['tvIp']; $tvLog = Join-Path $env:TEMP 'dw-tv.log'; Start-Process $th -WindowStyle Hidden -RedirectStandardOutput $tvLog -RedirectStandardError ($tvLog + '.err') -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$($script:tvScript)`"", '-Ip', $tvIp, '-Keys', $p.key, '-Repeat', $p.n, '-DelayMs', 150
             Log "tv: $($p.key) x$($p.n)"
         }
         catch { Log "tv send: $($_.Exception.Message)" }
