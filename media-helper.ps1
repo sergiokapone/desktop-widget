@@ -24,8 +24,9 @@ while ($true) {
     try {
         $s = $mgr.GetCurrentSession()
         if ($CmdFile -and (Test-Path -LiteralPath $CmdFile)) {
-            $c = ([string](Get-Content -LiteralPath $CmdFile -Raw)).Trim(); Remove-Item -LiteralPath $CmdFile -Force -ErrorAction SilentlyContinue
-            if ($s) {
+            $c = ''
+            try { $c = ([string](Get-Content -LiteralPath $CmdFile -Raw -ErrorAction Stop)).Trim(); Remove-Item -LiteralPath $CmdFile -Force -ErrorAction SilentlyContinue } catch { }
+            if ($s -and $c) {
                 switch ($c) {
                     'toggle' { [void](Wait-Op ($s.TryTogglePlayPauseAsync()) ([bool])) }
                     'next' { [void](Wait-Op ($s.TrySkipNextAsync()) ([bool])) }
@@ -43,22 +44,33 @@ while ($true) {
             }
         }
         $j = ConvertTo-Json $o -Compress
-        # обкладинку шлемо окремим рядком і лише коли змінився трек (YouTube дає її із запізненням - кілька спроб)
+        if ($j -ne $last) { Out-Line $j; $last = $j }
+        if (-not $o.on) { $artKey = ''; $script:artTry = ''; $tries = 0 }
+        # обкладинку шлемо окремим рядком після стану і лише коли змінився трек (YouTube дає її із запізненням - кілька спроб)
         $k = "$($o.app)|$($o.title)|$($o.artist)"
         if ($o.on -and $k -ne $artKey) {
             if ($k -ne $script:artTry) { $script:artTry = $k; $tries = 0 }
             if ($p.Thumbnail -and $tries -lt 8) {
                 $tries++
+                $artB64 = $null
                 try {
-                    $st = Wait-Op ($p.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
-                    $ns = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($st)
-                    $ms = [System.IO.MemoryStream]::new(); $ns.CopyTo($ms); $ns.Dispose()
-                    if ($ms.Length -gt 0) { Out-Line ('{"art":"' + [Convert]::ToBase64String($ms.ToArray()) + '","key":' + (ConvertTo-Json $k) + '}'); $artKey = $k }
+                    $st = $null; $ns = $null; $ms = $null
+                    try {
+                        $st = Wait-Op ($p.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+                        $ns = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($st)
+                        $ms = [System.IO.MemoryStream]::new(); $ns.CopyTo($ms)
+                        if ($ms.Length -gt 0) { $artB64 = [Convert]::ToBase64String($ms.ToArray()) }
+                    }
+                    finally {
+                        if ($ms) { $ms.Dispose() }
+                        if ($ns) { $ns.Dispose() }
+                        if ($st) { try { $st.Dispose() } catch { } }
+                    }
                 }
                 catch { }
+                if ($artB64) { Out-Line ('{"art":"' + $artB64 + '","key":' + (ConvertTo-Json $k) + '}'); $artKey = $k }
             }
         }
-        if ($j -ne $last) { Out-Line $j; $last = $j }
     }
     catch { Start-Sleep -Milliseconds 1500 }
     Start-Sleep -Milliseconds 700

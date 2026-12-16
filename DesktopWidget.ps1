@@ -14,9 +14,13 @@ $wxCache = Join-Path $root 'last-weather.json'
 $logPath = Join-Path $root 'widget.log'
 Set-Content $logPath "$(Get-Date -Format s) start" -Encoding utf8
 function Log($m) { Add-Content $logPath "$(Get-Date -Format s) $m" -Encoding utf8 }
-# Windows PowerShell 5.1 не має Start-ThreadJob (модуль ThreadJob): підміняємо на Start-Job
+# Windows PowerShell 5.1: вмикаємо TLS 1.2 і підміняємо відсутній Start-ThreadJob на Start-Job
+try { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12 } catch { }
 if (-not (Get-Command Start-ThreadJob -ErrorAction SilentlyContinue)) {
-    function Start-ThreadJob { param([scriptblock]$ScriptBlock, [object[]]$ArgumentList) Start-Job -ScriptBlock $ScriptBlock -ArgumentList $ArgumentList }
+    function Start-ThreadJob {
+        param([scriptblock]$ScriptBlock, [object[]]$ArgumentList)
+        Start-Job -InitializationScript { try { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12 } catch { } } -ScriptBlock $ScriptBlock -ArgumentList $ArgumentList
+    }
 }
 
 # одна копія
@@ -33,19 +37,23 @@ $cfg = [ordered]@{
     diskLeds = 'all'; ledMaxHz = 3; drivesShow = 'all'
     calendars = @(); eventsDays = 7; eventsMax = 0; eventsMinutes = 15
     lightRegion = 'kyiv-region'; lightQueue = '5.1'; lightMinutes = 5; lightChannel = 'svitlobot_fot_svitlo'; lightChannelSeconds = 300
-    alertRegion = 'м. Київ'; alertSeconds = 60; airMinutes = 30; rates = @('USD', 'EUR'); ratesMinutes = 60; pingHost = '1.1.1.1'
-    adbPath = ''; phoneName = ''; phoneIp = ''; phoneMinutes = 2; tvIp = ''; tvScript = ''
+    alertRegion = 'м. Київ'; alertSeconds = 60; alertToken = ''; airMinutes = 30; rates = @('USD', 'EUR'); ratesMinutes = 60; pingHost = '1.1.1.1'
+    adbPath = ''; scrcpyPath = ''; phoneName = ''; phoneIp = ''; phoneMinutes = 2; tvIp = ''; tvScript = ''
     show = [ordered]@{ clock = $true; weather = $true; calendar = $true; date = $true; battery = $true; light = $true; gauges = $true; drives = $true }
 }
+$script:cfgCorrupt = $false
 if (Test-Path $cfgPath) {
-    $u = Get-Content $cfgPath -Raw -Encoding utf8 | ConvertFrom-Json
-    foreach ($p in $u.PSObject.Properties) { $cfg[$p.Name] = $p.Value }
+    try {
+        $u = Get-Content $cfgPath -Raw -Encoding utf8 | ConvertFrom-Json
+        foreach ($p in $u.PSObject.Properties) { $cfg[$p.Name] = $p.Value }
+    }
+    catch { $script:cfgCorrupt = $true; Log "config.json помилка розбору (використано типові): $($_.Exception.Message)" }
 }
 else { $cfg | ConvertTo-Json -Depth 6 | Set-Content $cfgPath -Encoding utf8 }
 
 # які віджети показувати (відсутній ключ = показувати)
 function Test-Show([string]$n) { $s = $cfg['show']; if ($null -eq $s) { return $true }; $v = $s.$n; if ($null -eq $v) { $true } else { [bool]$v } }
-function Save-Cfg { $cfg | ConvertTo-Json -Depth 6 | Set-Content $cfgPath -Encoding utf8; $script:cfgStamp = (Get-Item $cfgPath).LastWriteTimeUtc }
+function Save-Cfg { if ($script:cfgCorrupt) { return }; $cfg | ConvertTo-Json -Depth 6 | Set-Content $cfgPath -Encoding utf8; $script:cfgStamp = (Get-Item $cfgPath).LastWriteTimeUtc }
 $script:cfgStamp = (Get-Item $cfgPath).LastWriteTimeUtc
 # змінили "city" у config.json -> знаходимо координати (Open-Meteo geocoding, надсилається лише назва міста)
 if ($cfg.city -ne $cfg['geoCity']) {
@@ -232,25 +240,27 @@ $xaml = @'
    </StackPanel>
   </Border>
 
-  <Grid Margin="0,0,0,8" x:Name="DateCard">
-   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
-   <Border Background="#F4F7FA" CornerRadius="10,10,0,0" Padding="0,4">
-    <TextBlock x:Name="DayName" Foreground="#C0392B" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center"/>
-   </Border>
-   <Border Grid.Row="1" CornerRadius="0,0,10,10" Padding="0,0,0,5">
-    <Border.Background>
-     <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-      <GradientStop Color="#3C97EA" Offset="0"/><GradientStop Color="#1F6BC0" Offset="1"/>
-     </LinearGradientBrush>
-    </Border.Background>
-    <StackPanel>
-     <TextBlock x:Name="DayNum" FontSize="50" FontWeight="Light" HorizontalAlignment="Center" Margin="0,-2,0,-4"/>
-     <TextBlock x:Name="MonthYear" FontSize="11" HorizontalAlignment="Center"/>
-     <Rectangle x:Name="EvSep" Height="1" Fill="#40FFFFFF" Margin="10,5,10,3"/>
-     <StackPanel x:Name="EventList" Margin="8,0,8,0"/>
-    </StackPanel>
-   </Border>
-  </Grid>
+  <Border Style="{StaticResource Card}" Padding="0" BorderThickness="0" Background="Transparent" x:Name="DateCard">
+   <Grid>
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+    <Border Background="#F4F7FA" CornerRadius="10,10,0,0" Padding="0,4">
+     <TextBlock x:Name="DayName" Foreground="#C0392B" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+    </Border>
+    <Border Grid.Row="1" CornerRadius="0,0,10,10" Padding="0,0,0,5">
+     <Border.Background>
+      <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+       <GradientStop Color="#3C97EA" Offset="0"/><GradientStop Color="#1F6BC0" Offset="1"/>
+      </LinearGradientBrush>
+     </Border.Background>
+     <StackPanel>
+      <TextBlock x:Name="DayNum" FontSize="50" FontWeight="Light" HorizontalAlignment="Center" Margin="0,-2,0,-4"/>
+      <TextBlock x:Name="MonthYear" FontSize="11" HorizontalAlignment="Center"/>
+      <Rectangle x:Name="EvSep" Height="1" Fill="#40FFFFFF" Margin="10,5,10,3"/>
+      <StackPanel x:Name="EventList" Margin="8,0,8,0"/>
+     </StackPanel>
+    </Border>
+   </Grid>
+  </Border>
 
   <Border Style="{StaticResource Card}" x:Name="BatCard">
    <Grid>
@@ -306,7 +316,7 @@ $cols = if ($isH) { if ([int]$cfg.columns -gt 0) { [int]$cfg.columns } else { $S
 foreach ($c in $Stack.Children) { $c.Width = [double]$cfg.width; $c.Margin = [Thickness]::new(0, 0, 8, 6) }
 $win.Width = $cols * ([double]$cfg.width + 8)
 foreach ($n in 'Stack', 'ClockCanvas', 'WxCard', 'WxGrid', 'WxMain', 'WxCol2', 'WxVSep', 'WxFc', 'WxHSep', 'WxRise', 'WxSet', 'WxIcon', 'WxTemp', 'WxRange', 'WxCity', 'WxDesc', 'WxDetails', 'WxForecast',
-    'CalHead', 'CalGrid', 'CalCard', 'CalPrev', 'CalNext', 'DayName', 'DayNum', 'MonthYear', 'BatCard', 'BatInfo', 'BatBolt', 'EventList', 'EvSep', 'DrivesCard', 'DiskAct', 'DiskRead', 'DiskWrite', 'DiskCanvas', 'BatFill', 'BatPct', 'BatText', 'Gauges', 'Drives', 'ClockCard', 'DateCard', 'GaugesCard', 'LightCard', 'LightIcon', 'LightState', 'LightNext', 'LightRing', 'LightInfo', 'LightBig', 'RootPanel', 'Stack2') {
+    'CalHead', 'CalGrid', 'CalCard', 'CalPrev', 'CalNext', 'DayName', 'DayNum', 'MonthYear', 'BatCard', 'BatInfo', 'BatBolt', 'EventList', 'EvSep', 'DrivesCard', 'BatFill', 'BatPct', 'BatText', 'Gauges', 'Drives', 'ClockCard', 'DateCard', 'GaugesCard', 'LightCard', 'LightIcon', 'LightState', 'LightNext', 'LightRing', 'LightInfo', 'LightBig', 'RootPanel', 'Stack2') {
     Set-Variable -Name $n -Value $win.FindName($n) -Scope Script
 }
 # горизонтальний режим: два ряди - основні картки (праворуч у вертикальному режимі) зверху, додаткові (ліва колонка) знизу
@@ -323,14 +333,15 @@ function Set-CardWarn($card, [int]$lvl) {
     if ($card -isnot [Border]) { return }
     $script:warnWant[$card] = $lvl
     if ($script:editMode -and $lvl -eq 0) { $lvl = 3 }   # 3 = синя рамка режиму редагування
-    if (-not $script:warnOrig.ContainsKey($card)) { $script:warnOrig[$card] = $card.Padding; $script:warnLvl[$card] = 0 }
+    if (-not $script:warnOrig.ContainsKey($card)) { $script:warnOrig[$card] = @{ p = $card.Padding; bt = $card.BorderThickness }; $script:warnLvl[$card] = 0 }
     if ($script:warnLvl[$card] -eq $lvl) { return }
     $script:warnLvl[$card] = $lvl
-    $o = $script:warnOrig[$card]
-    if ($lvl -le 0) { $card.ClearValue([Border]::BorderBrushProperty); $card.BorderThickness = [Thickness]::new(1); $card.Padding = $o; return }
+    $o = $script:warnOrig[$card].p; $bt = $script:warnOrig[$card].bt
+    if ($lvl -le 0) { $card.ClearValue([Border]::BorderBrushProperty); $card.BorderThickness = $bt; $card.Padding = $o; return }
     $card.BorderBrush = Br $(if ($lvl -ge 3) { '#4DA3FF' } elseif ($lvl -eq 2) { '#FF5A4D' } else { '#FFB547' })
     $card.BorderThickness = [Thickness]::new(2)
-    $card.Padding = [Thickness]::new([Math]::Max(0, $o.Left - 1), [Math]::Max(0, $o.Top - 1), [Math]::Max(0, $o.Right - 1), [Math]::Max(0, $o.Bottom - 1))
+    $d = [Math]::Max(0, 2 - $bt.Left)
+    $card.Padding = [Thickness]::new([Math]::Max(0, $o.Left - $d), [Math]::Max(0, $o.Top - $d), [Math]::Max(0, $o.Right - $d), [Math]::Max(0, $o.Bottom - $d))
 }
 function Get-BatWarn([int]$pct, [bool]$charging) { if ($charging) { return 0 }; if ($pct -le [int]$cfg.batLow) { return 2 }; if ($pct -le [int]$cfg.batLow * 1.5) { return 1 }; 0 }
 # ================= Додаткові віджети (друга колонка зліва) =================
@@ -355,6 +366,19 @@ function Add-ExtraCard([string]$key, [string]$title, $body) {
     $b.Child = $sp; $b.Width = [double]$cfg.width; $b.Margin = [Thickness]::new(0, 0, 8, 6)
     $script:extraCards[$key] = @($title, $b, $hd)
 }
+function Set-ExtraVisible([string]$key, [bool]$on) {
+    $c = $script:extraCards[$key][1]
+    $new = $(if ($on -and (Test-Show $key)) { 'Visible' } else { 'Collapsed' })
+    if ($c.Visibility -ne $new) { $c.Visibility = $new; if ($script:placed) { $win.UpdateLayout(); Update-Fit; Update-Mirrors } }
+}
+function New-IconBtn([string]$glyph, [string]$tip, [scriptblock]$onClick, [double]$size = 14) {
+    $t = TB $glyph $size 'Normal' '#D5DEE7'; $t.FontFamily = 'Segoe MDL2 Assets'; $t.Cursor = [System.Windows.Input.Cursors]::Hand
+    $t.Margin = '0,0,0,0'; $t.Padding = '7,3,7,3'; $t.ToolTip = $tip; $t.Background = [Brushes]::Transparent; $t.VerticalAlignment = 'Center'
+    $t.Add_MouseEnter({ param($s, $e) $s.Foreground = Br '#FFFFFF'; $s.Background = Br '#22FFFFFF' })
+    $t.Add_MouseLeave({ param($s, $e) $s.Foreground = Br '#D5DEE7'; $s.Background = [Brushes]::Transparent })
+    $t.Add_PreviewMouseLeftButtonDown($onClick)
+    $t
+}
 function Start-ExtraJob([string]$key, [scriptblock]$sb, [object[]]$jobArgs) {
     if ($script:extraJobs[$key]) { return }
     $script:extraJobs[$key] = Start-ThreadJob -ScriptBlock $sb -ArgumentList $jobArgs
@@ -362,46 +386,108 @@ function Start-ExtraJob([string]$key, [scriptblock]$sb, [object[]]$jobArgs) {
 $script:httpGet = { param($u) $r = Invoke-WebRequest $u -TimeoutSec 20 -UseBasicParsing; if ($r.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($r.Content) } else { [string]$r.Content } }
 function Receive-ExtraJobs {
     foreach ($k in @($script:extraJobs.Keys)) {
-        $jb = $script:extraJobs[$k]; if (-not $jb -or $jb.State -eq 'Running') { continue }
+        $jb = $script:extraJobs[$k]; if (-not $jb -or $jb.State -in 'NotStarted', 'Running') { continue }
         $script:extraJobs.Remove($k)
         try {
-            if ($jb.State -eq 'Completed') { $txt = (Receive-Job $jb) -join "`n"; $hnd = $script:extraHandlers[$k]; & $hnd $txt }
-            else { Log "$k fetch: $($jb.State)"; $script:extraNext[$k] = (Get-Date).AddSeconds(60) }
+            if ($jb.State -eq 'Completed') { $txt = (Receive-Job $jb) -join "`n"; $hnd = $script:extraHandlers[$k]; if ($hnd) { & $hnd $txt } }
+            else { Log "$k fetch: $($jb.State)"; if ($script:extraStart.ContainsKey($k)) { $script:extraNext[$k] = (Get-Date).AddSeconds(60) } }
         }
-        catch { Log "${k}: $($_.Exception.Message)"; $script:extraNext[$k] = (Get-Date).AddSeconds(60) }
+        catch { Log "${k}: $($_.Exception.Message)"; if ($script:extraStart.ContainsKey($k)) { $script:extraNext[$k] = (Get-Date).AddSeconds(60) } }
         finally { Remove-Job $jb -Force -ErrorAction SilentlyContinue }
     }
 }
 
-# ---------------- повітряна тривога (ubilling.net.ua/aerialalerts, без ключа) ----------------
-$alState = TB 'Тривога…' 14 'SemiBold' '#8A97A6'; $alSince = TB '' 9.5 'Normal'; $alSince.Opacity = 0.8
+# ---------------- повітряна тривога (alerts.in.ua з alertToken: червоний/жовтий рівні; інакше ubilling.net.ua без ключа) ----------------
+$alState = TB 'Тривога…' 14 'SemiBold' '#8A97A6'; $alState.TextWrapping = 'Wrap'; $alSince = TB '' 9.5 'Normal'; $alSince.Opacity = 0.8; $alSince.TextWrapping = 'Wrap'
 $alBody = [StackPanel]::new(); [void]$alBody.Children.Add($alState); [void]$alBody.Children.Add($alSince)
 Add-ExtraCard 'alert' ('Тривога · ' + [string]$cfg.alertRegion) $alBody
 $script:alertPrev = $null
 $script:extraStart['alert'] = {
     $script:extraNext['alert'] = (Get-Date).AddSeconds([Math]::Max(15, [int]$cfg.alertSeconds))
-    Start-ExtraJob 'alert' $script:httpGet @('https://ubilling.net.ua/aerialalerts/')
+    $tok = [string]$cfg.alertToken
+    if ($tok) {
+        Start-ExtraJob 'alert' {
+            param($u, $tk)
+            $r = Invoke-WebRequest $u -Headers @{ Authorization = "Bearer $tk" } -TimeoutSec 20 -UseBasicParsing
+            if ($r.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($r.Content) } else { [string]$r.Content }
+        } @('https://api.alerts.in.ua/v1/alerts/active.json', $tok)
+    }
+    else { Start-ExtraJob 'alert' $script:httpGet @('https://ubilling.net.ua/aerialalerts/') }
 }
 $script:extraHandlers['alert'] = {
     param($t)
-    $st = ($t | ConvertFrom-Json).states.PSObject.Properties[[string]$cfg.alertRegion]
     $card = $script:extraCards['alert'][1]
-    if (-not $st) { $alState.Text = 'Немає області'; $alSince.Text = "У даних немає: $($cfg.alertRegion)"; return }
-    $on = [bool]$st.Value.alertnow
-    $ch = [datetime]::ParseExact([string]$st.Value.changed, 'yyyy-MM-dd HH:mm:ss', $invc)
-    $sp = Format-Span (((Get-Date) - $ch).TotalMinutes); if (-not $sp) { $sp = '' }
-    if ($on) {
-        $alState.Text = 'ПОВІТРЯНА ТРИВОГА'; $alState.FontSize = 12; $alState.Foreground = Br '#FF6A5C'; $card.Background = Br '#C0551515'; Set-CardWarn $card 2
-        $alSince.Text = "з $($ch.ToString('HH:mm'))" + $(if ($sp) { " · $sp" } else { '' })
+    $reg = ([string]$cfg.alertRegion).Trim()
+    $lvl = 'none'; $ch = $null; $label = ''; $sub = ''; $tip = $null
+    $typeNames = @{ air_raid = 'Повітряна тривога'; artillery_shelling = 'Загроза артобстрілу'; urban_fights = 'Вуличні бої'; chemical = 'Хімічна загроза'; nuclear = 'Радіаційна загроза' }
+    if ([string]$cfg.alertToken) {
+        $j = $t | ConvertFrom-Json
+        $all = @($j.alerts)
+        $regAlts = @($reg)
+        if ($reg -eq 'Київ') { $regAlts += 'м. Київ' } elseif ($reg -eq 'м. Київ') { $regAlts += 'Київ' }
+        $exact = @($all | Where-Object { $regAlts -contains ([string]$_.location_title).Trim() })
+        $subHits = @()
+        if (-not $exact.Count) {
+            $subHits = @($all | Where-Object { $regAlts -contains ([string]$_.location_oblast).Trim() })
+        }
+        $hits = $(if ($exact.Count) { $exact } else { $subHits })
+        if ($hits.Count) {
+            $hasRed = ($hits | Where-Object { ([string]$_.alert_level).ToLower() -ne 'yellow' }).Count -gt 0
+            $lvl = $(if ($exact.Count) { if ($hasRed) { 'red' } else { 'yellow' } } else { 'yellow' })
+            $pick = $(if ($hasRed) { $hits | Where-Object { ([string]$_.alert_level).ToLower() -ne 'yellow' } | Select-Object -First 1 } else { $hits[0] })
+            try { $ch = [datetime]::Parse([string]$pick.started_at, $invc, [System.Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime() } catch { $ch = $null }
+            $tn = $typeNames[[string]$pick.alert_type]; if (-not $tn) { $tn = 'Повітряна тривога' }
+            if ($exact.Count) {
+                $label = $(if ($lvl -eq 'red') { $tn.ToUpper($ukc) } else { 'ЖОВТА ТРИВОГА' })
+                $tip = "$($pick.location_title): $tn (" + $(if ($lvl -eq 'red') { 'червоний рівень' } else { 'жовтий рівень' }) + ')'
+            }
+            else {
+                $label = 'ЧАСТКОВА ТРИВОГА'
+                $names = @($subHits | ForEach-Object { [string]$_.location_title } | Select-Object -Unique)
+                $tip = "$reg (часткова): " + ($names -join ', ')
+            }
+            if ($ch) {
+                $sp = Format-Span (((Get-Date) - $ch).TotalMinutes); if (-not $sp) { $sp = '' }
+                $sub = "з $($ch.ToString('HH:mm'))" + $(if ($sp) { " · $sp" } else { '' })
+            }
+            if (-not $exact.Count) { $sub = $(if ($sub) { "$sub · " } else { '' }) + "$($subHits.Count) р-н/гром." }
+            elseif ($lvl -eq 'yellow' -and [string]$pick.alert_type -ne 'air_raid') { $sub = "$tn · $sub" }
+        }
+        else { $tip = "${reg}: тривоги немає (alerts.in.ua)" }
+    }
+    else {
+        $st = ($t | ConvertFrom-Json).states.PSObject.Properties[$reg]
+        if (-not $st) { $alState.Text = 'Немає області'; $alSince.Text = "У даних немає: $reg"; return }
+        if ([bool]$st.Value.alertnow) {
+            $lvl = 'red'; $label = 'ПОВІТРЯНА ТРИВОГА'
+            $ch = [datetime]::ParseExact([string]$st.Value.changed, 'yyyy-MM-dd HH:mm:ss', $invc)
+            $sp = Format-Span (((Get-Date) - $ch).TotalMinutes); if (-not $sp) { $sp = '' }
+            $sub = "з $($ch.ToString('HH:mm'))" + $(if ($sp) { " · $sp" } else { '' })
+        }
+    }
+    $card.ToolTip = $tip
+    if ($lvl -eq 'red') {
+        $alState.Text = $label; $alState.FontSize = 12; $alState.Foreground = Br '#FF6A5C'; $card.Background = Br '#C0551515'; Set-CardWarn $card 2
+        $alSince.Text = $sub
+    }
+    elseif ($lvl -eq 'yellow') {
+        $alState.Text = $label; $alState.FontSize = 12; $alState.Foreground = Br '#FFD34D'; $card.Background = Br '#C04A3808'; Set-CardWarn $card 1
+        $alSince.Text = $sub
     }
     else {
         $alState.Text = 'Тривоги немає'; $alState.FontSize = 14; $alState.Foreground = Br '#47C97A'; $card.ClearValue([Border]::BackgroundProperty); Set-CardWarn $card 0
-        $alSince.Text = "оновлено $((Get-Date).ToString('HH:mm'))"   # поле changed для стану без тривоги в цьому API - лише час кешу
+        $alSince.Text = "оновлено $((Get-Date).ToString('HH:mm'))"
     }
-    if ($null -ne $script:alertPrev -and $script:alertPrev -ne $on -and $script:ni) {
-        try { $script:ni.ShowBalloonTip(5000, $(if ($on) { 'Повітряна тривога' } else { 'Відбій тривоги' }), [string]$cfg.alertRegion, $(if ($on) { 'Warning' } else { 'Info' })) } catch { }
+    if ($null -ne $script:alertPrev -and $script:alertPrev -ne $lvl -and $script:ni) {
+        $bt = switch ($lvl) {
+            'red' { $(if ($script:alertPrev -eq 'yellow') { 'Тривога: ЧЕРВОНИЙ рівень' } else { 'Повітряна тривога' }) }
+            'yellow' { $(if ($script:alertPrev -eq 'red') { 'Тривога: жовтий рівень' } else { 'Жовта тривога' }) }
+            default { 'Відбій тривоги' }
+        }
+        $bi = $(if ($lvl -eq 'none') { 'Info' } else { 'Warning' })
+        try { $script:ni.ShowBalloonTip(5000, $bt, $reg, $bi) } catch { }
     }
-    $script:alertPrev = $on
+    $script:alertPrev = $lvl
 }
 
 # ---------------- повітря й УФ (Open-Meteo air-quality, без ключа) ----------------
@@ -423,13 +509,17 @@ $script:extraStart['air'] = {
 $script:extraHandlers['air'] = {
     param($t)
     $c = ($t | ConvertFrom-Json).current
-    $aqi = [double]$c.european_aqi
-    $lv = @(@(20, 'добре', '#47C97A'), @(40, 'прийнятне', '#9BD35A'), @(60, 'помірне', '#FFD34D'), @(80, 'погане', '#FFA23D'), @(100, 'дуже погане', '#FF5A4D'), @(9999, 'небезпечне', '#C05AFF'))
-    foreach ($l in $lv) { if ($aqi -le $l[0]) { $arNum.Text = "$([int][Math]::Round($aqi))"; $arNum.Foreground = Br $l[2]; $arWord.Text = $l[1]; $arWord.Foreground = Br $l[2]; break } }
-    $arPm.Text = "PM2.5 $(Fmt $c.pm2_5 '0.#') · PM10 $(Fmt $c.pm10 '0.#') мкг/м³"
-    $uv = [double]$c.uv_index
-    $ul = @(@(3, 'низький', '#47C97A'), @(6, 'помірний', '#FFD34D'), @(8, 'високий', '#FFA23D'), @(11, 'дуже високий', '#FF5A4D'), @(99, 'екстремальний', '#C05AFF'))
-    foreach ($l in $ul) { if ($uv -lt $l[0]) { $arUv.Text = "УФ $(Fmt $uv '0.#') · $($l[1])"; $arUv.Foreground = Br $l[2]; break } }
+    if ($null -ne $c.european_aqi) {
+        $aqi = [double]$c.european_aqi
+        $lv = @(@(20, 'добре', '#47C97A'), @(40, 'прийнятне', '#9BD35A'), @(60, 'помірне', '#FFD34D'), @(80, 'погане', '#FFA23D'), @(100, 'дуже погане', '#FF5A4D'), @(9999, 'небезпечне', '#C05AFF'))
+        foreach ($l in $lv) { if ($aqi -le $l[0]) { $arNum.Text = "$([int][Math]::Round($aqi))"; $arNum.Foreground = Br $l[2]; $arWord.Text = $l[1]; $arWord.Foreground = Br $l[2]; break } }
+    }
+    if ($null -ne $c.pm2_5 -and $null -ne $c.pm10) { $arPm.Text = "PM2.5 $(Fmt $c.pm2_5 '0.#') · PM10 $(Fmt $c.pm10 '0.#') мкг/м³" }
+    if ($null -ne $c.uv_index) {
+        $uv = [double]$c.uv_index
+        $ul = @(@(3, 'низький', '#47C97A'), @(6, 'помірний', '#FFD34D'), @(8, 'високий', '#FFA23D'), @(11, 'дуже високий', '#FF5A4D'), @(99, 'екстремальний', '#C05AFF'))
+        foreach ($l in $ul) { if ($uv -lt $l[0]) { $arUv.Text = "УФ $(Fmt $uv '0.#') · $($l[1])"; $arUv.Foreground = Br $l[2]; break } }
+    }
 }
 
 # ---------------- курс НБУ (bank.gov.ua, без ключа) ----------------
@@ -500,7 +590,7 @@ $ntLnU = [Polyline]::new(); $ntLnU.Stroke = Br '#47C97A'; $ntLnU.StrokeThickness
 $ntBody = [StackPanel]::new(); foreach ($e in $ntRow, $ntCv, $ntPing) { [void]$ntBody.Children.Add($e) }
 Add-ExtraCard 'net' 'Мережа' $ntBody
 $script:pinger = [System.Net.NetworkInformation.Ping]::new(); $script:pingTask = $null; $script:pingMs = $null
-function Format-Rate([double]$b) {
+function Format-NetRate([double]$b) {
     if ($b -lt 1024) { return ('{0} Б/с' -f [int]$b) }
     if ($b -lt 1048576) { return ((Fmt ($b / 1024) '0.#') + ' КБ/с') }
     (Fmt ($b / 1048576) '0.0') + ' МБ/с'
@@ -511,7 +601,7 @@ function Update-Net {
     foreach ($c in $script:netOut) { try { $u += $c.NextValue() } catch { } }
     $script:netHistD.Add($d); $script:netHistU.Add($u)
     while ($script:netHistD.Count -gt 40) { $script:netHistD.RemoveAt(0); $script:netHistU.RemoveAt(0) }
-    $ntDown.Text = '↓ ' + (Format-Rate $d); $ntUp.Text = '↑ ' + (Format-Rate $u)
+    $ntDown.Text = '↓ ' + (Format-NetRate $d); $ntUp.Text = '↑ ' + (Format-NetRate $u)
     $mx = 51200.0; foreach ($v in $script:netHistD) { if ($v -gt $mx) { $mx = $v } }; foreach ($v in $script:netHistU) { if ($v -gt $mx) { $mx = $v } }
     $w = $ntCv.Width; $h = $ntCv.Height; $pd = [PointCollection]::new(); $pu = [PointCollection]::new()
     for ($i = 0; $i -lt $script:netHistD.Count; $i++) {
@@ -572,7 +662,39 @@ Update-Moon
 $script:adb = ''
 foreach ($cand in @([string]$cfg.adbPath, (Join-Path $root 'platform-tools\adb.exe'))) { if ($cand -and (Test-Path $cand)) { $script:adb = $cand; break } }
 if (-not $script:adb) { $gc = Get-Command adb.exe -ErrorAction SilentlyContinue; if ($gc) { $script:adb = $gc.Source } }
+$script:scrcpy = ''
+foreach ($cand in @([string]$cfg.scrcpyPath, (Join-Path $root 'scrcpy\scrcpy.exe'), (Join-Path (Split-Path $root) 'scrcpy\scrcpy.exe'))) { if ($cand -and (Test-Path $cand)) { $script:scrcpy = $cand; break } }
+if (-not $script:scrcpy) { $gc = Get-Command scrcpy.exe -ErrorAction SilentlyContinue; if ($gc) { $script:scrcpy = $gc.Source } }
 $script:phones = [ordered]@{}
+function Invoke-PhoneFind([string]$key) {
+    $ph = $script:phones[$key]; $ser = [string]$ph.activeSerial
+    if (-not $script:adb -or -not $ser) { return }
+    $title = $(if ($ph.name) { $ph.name } else { 'Телефон' })
+    Log "phone find ($key / $ser)"
+    if ($script:ni) { try { $script:ni.ShowBalloonTip(2500, 'Пошук телефона', "Надсилаю сигнал на $title…", 'Info') } catch { } }
+    Start-ExtraJob ("find_$key") {
+        param($adb, $s)
+        $c = 'input keyevent KEYCODE_WAKEUP; cmd media_session volume --stream 5 --adj raise 2>/dev/null || true; cmd media_session volume --stream 5 --adj raise 2>/dev/null || true; cmd notification post -t "Пошук телефона" "dw_find_1" "Телефон тут!" 2>/dev/null || true; (cmd vibrator_manager synced oneshot 600 2>/dev/null || cmd vibrator vibrate 600 2>/dev/null || true); sleep 0.9; cmd notification post -t "Пошук телефона" "dw_find_2" "Телефон тут!" 2>/dev/null || true; (cmd vibrator_manager synced oneshot 600 2>/dev/null || cmd vibrator vibrate 600 2>/dev/null || true); sleep 0.9; (cmd vibrator_manager synced oneshot 600 2>/dev/null || cmd vibrator vibrate 600 2>/dev/null || true)'
+        & $adb -s $s shell $c 2>$null | Out-Null
+        'OK'
+    } @($script:adb, $ser)
+    $script:extraHandlers["find_$key"] = { param($t) }
+}
+function Start-PhoneScrcpy([string]$key) {
+    $ph = $script:phones[$key]; $ser = [string]$ph.activeSerial
+    if (-not $script:scrcpy -or -not $ser) { return }
+    $title = $(if ($ph.name) { $ph.name } else { $ser })
+    try {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new($script:scrcpy, "-s `"$ser`" --window-title `"$title`"")
+        $psi.WorkingDirectory = Split-Path $script:scrcpy
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        if ($script:adb) { $psi.EnvironmentVariables['ADB'] = $script:adb }
+        $pr = [System.Diagnostics.Process]::Start($psi)
+        if ($pr) { $pr.Dispose() }
+        Log "phone scrcpy ($key / $ser)"
+    }
+    catch { Log "phone scrcpy fail: $($_.Exception.Message)" }
+}
 function Add-PhoneCard([string]$key, [string]$ip, [string]$name, [string]$serial = '') {
     $bar = [Border]::new(); $bar.Width = 36; $bar.Height = 14; $bar.BorderBrush = Br '#A9B7C6'; $bar.BorderThickness = 2; $bar.CornerRadius = 3; $bar.Margin = '0,0,8,0'; $bar.VerticalAlignment = 'Center'
     $fill = [Border]::new(); $fill.HorizontalAlignment = 'Left'; $fill.Width = 1; $fill.CornerRadius = 1.5; $fill.Margin = '1'
@@ -584,12 +706,19 @@ function Add-PhoneCard([string]$key, [string]$ip, [string]$name, [string]$serial
     $top = [StackPanel]::new(); $top.Orientation = 'Horizontal'; [void]$top.Children.Add($bar); [void]$top.Children.Add($st)
     $l2 = TB '' 9.5 'Normal'; $l3 = TB '' 9.5 'Normal'; $l4 = TB '' 9.5 'Normal'
     foreach ($tb in $l2, $l3, $l4) { $tb.Opacity = 0.85; $tb.TextTrimming = 'CharacterEllipsis'; $tb.Margin = '0,3,0,0' }
-    $wrap = [StackPanel]::new(); foreach ($c in $top, $l2, $l3, $l4) { [void]$wrap.Children.Add($c) }
+    $btns = [StackPanel]::new(); $btns.Orientation = 'Horizontal'; $btns.HorizontalAlignment = 'Center'; $btns.Margin = '0,4,0,0'
+    $bFind = New-IconBtn ([string][char]0xEA8F) 'Знайти телефон (звук і вібрація)' { param($s, $e) $e.Handled = $true; Invoke-PhoneFind ([string]$s.Tag) } 13
+    $bFind.Tag = $key; [void]$btns.Children.Add($bFind)
+    if ($script:scrcpy) {
+        $bScr = New-IconBtn ([string][char]0xE7F4) 'Екран телефона (scrcpy)' { param($s, $e) $e.Handled = $true; Start-PhoneScrcpy ([string]$s.Tag) } 13
+        $bScr.Tag = $key; [void]$btns.Children.Add($bScr)
+    }
+    $wrap = [StackPanel]::new(); foreach ($c in $top, $l2, $l3, $l4, $btns) { [void]$wrap.Children.Add($c) }
     Add-ExtraCard $key $(if ($name) { "Телефон · $name" } else { 'Телефон' }) $wrap
     # картка з'являється лише коли телефон підключений (поки не відповів - прихована)
     $script:extraCards[$key][1].Visibility = 'Collapsed'
     $cacheName = $(if ($ip) { 'last-phone-port-' + ($ip -replace '[^0-9.]', '') + '.txt' } else { 'last-phone-port.txt' })
-    $script:phones[$key] = @{ ip = $ip; serial = $serial; name = $name; pct = $pct; txt = $txt; fill = $fill; bolt = $bolt; l2 = $l2; l3 = $l3; l4 = $l4; cache = (Join-Path $root $cacheName) }
+    $script:phones[$key] = @{ ip = $ip; serial = $serial; activeSerial = ''; name = $name; pct = $pct; txt = $txt; fill = $fill; bolt = $bolt; l2 = $l2; l3 = $l3; l4 = $l4; cache = (Join-Path $root $cacheName) }
     $script:extraStart[$key] = [scriptblock]::Create("Start-PhoneFetch '$key'")
     $script:extraHandlers[$key] = [scriptblock]::Create("param(`$t) Update-PhoneCard '$key' `$t")
     $script:extraNext[$key] = Get-Date
@@ -610,8 +739,11 @@ function Start-PhoneFetch([string]$key) {
         # adb довго вважає «підключеним» телефон, у якого вимкнули налагодження: перевіряємо, чи порт справді відповідає, інакше розриваємо
         function Test-Port([string]$h, [int]$pt) { $c = [System.Net.Sockets.TcpClient]::new(); try { $t = $c.ConnectAsync($h, $pt); [void]$t.Wait(800); $c.Connected } catch { $false } finally { $c.Dispose() } }
         function Get-Dev {
-            # записи бездротових з'єднань зі станом offline (телефон вимкнув налагодження) самі не зникають - прибираємо
-            foreach ($ln in @(& $adb devices 2>$null | Select-Object -Skip 1 | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+:\d+\s+offline' })) { & $adb disconnect (($ln -split '\s+')[0]) 2>$null | Out-Null }
+            # записи бездротових з'єднань зі станом offline (телефон вимкнув налагодження) самі не зникають - прибираємо лише для наших IP
+            foreach ($ln in @(& $adb devices 2>$null | Select-Object -Skip 1 | Where-Object { $_ -match '^(\d+\.\d+\.\d+\.\d+):\d+\s+offline' })) {
+                $oh = ($ln -split ':')[0]
+                if (-not $ips.Count -or ($ips -contains $oh)) { & $adb disconnect (($ln -split '\s+')[0]) 2>$null | Out-Null }
+            }
             $all = @(& $adb devices 2>$null | Select-Object -Skip 1 | Where-Object { $_ -match '\sdevice$' } | ForEach-Object { ($_ -split '\s+')[0] })
             $live = @()
             foreach ($sr in $all) {
@@ -633,23 +765,151 @@ function Start-PhoneFetch([string]$key) {
             }
             $live
         }
+        function Test-HostOnLan([string]$h) {
+            $pg = [System.Net.NetworkInformation.Ping]::new()
+            try { $r = $pg.Send($h, 400); if ($r.Status -eq 'Success') { return $true } } catch { } finally { $pg.Dispose() }
+            @(Get-Arp | Where-Object { $_[0] -eq $h }).Count -gt 0
+        }
+        # mDNS-пошук бездротового налагодження Android (_adb-tls-connect._tcp.local):
+        # знаходить точний порт і нову IP за серійником навіть коли роутер змінив IP, а телефон — рандомний MAC
+        function Get-AdbMdns {
+            $out = @(); $seen = @{}
+            # 1) те, що вже знає сам adb (якщо mDNS-демон працює на потрібному інтерфейсі)
+            foreach ($ln in @(& $adb mdns services 2>$null | Select-Object -Skip 1)) {
+                if ($ln -match '^\s*(\S+)\s+_adb-tls-connect\._tcp\.?\s+(\d+\.\d+\.\d+\.\d+):(\d+)') {
+                    $inst = $Matches[1]; $mip = $Matches[2]; $mpt = [int]$Matches[3]
+                    $mser = $(if ($inst -match '^adb-(.+)-[^-]+$') { $Matches[1] } else { '' })
+                    $k = "${mip}:$mpt"
+                    if (-not $seen[$k]) { $seen[$k] = $true; $out += [pscustomobject]@{ ip = $mip; port = $mpt; serial = $mser } }
+                }
+            }
+            # 2) прямий UDP mDNS-запит (QU) з інтерфейсу потрібної підмережі (минає віртуальні адаптери WSL/VMware)
+            function Read-DnsName([byte[]]$buf, [ref]$off) {
+                $o = $off.Value; $lbls = @(); $jmp = $false; $end = $o; $hops = 0
+                while ($o -lt $buf.Length -and $hops -lt 16) {
+                    $ln = $buf[$o]
+                    if ($ln -eq 0) { if (-not $jmp) { $end = $o + 1 }; break }
+                    if (($ln -band 0xC0) -eq 0xC0) {
+                        if ($o + 1 -ge $buf.Length) { break }
+                        if (-not $jmp) { $end = $o + 2; $jmp = $true }
+                        $o = (($ln -band 0x3F) -shl 8) -bor $buf[$o + 1]; $hops++; continue
+                    }
+                    $o++; if ($o + $ln -gt $buf.Length) { break }
+                    $lbls += [Text.Encoding]::ASCII.GetString($buf, $o, $ln); $o += $ln
+                }
+                $off.Value = $end
+                ($lbls -join '.')
+            }
+            $localIps = @()
+            try {
+                $refIp = $(if ($ips.Count) { [System.Net.IPAddress]::Parse($ips[0]) } else { $null })
+                $matched = @(); $other = @()
+                foreach ($ni in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+                    if ($ni.OperationalStatus -ne 'Up' -or $ni.NetworkInterfaceType -eq 'Loopback') { continue }
+                    foreach ($ua in $ni.GetIPProperties().UnicastAddresses) {
+                        if ($ua.Address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { continue }
+                        $a = $ua.Address.ToString()
+                        if ($a -like '169.254.*') { continue }
+                        if ($refIp -and $ua.IPv4Mask) {
+                            $ab = $ua.Address.GetAddressBytes(); $rb = $refIp.GetAddressBytes(); $mb = $ua.IPv4Mask.GetAddressBytes()
+                            $same = $true; for ($i = 0; $i -lt 4; $i++) { if (($ab[$i] -band $mb[$i]) -ne ($rb[$i] -band $mb[$i])) { $same = $false; break } }
+                            if ($same) { $matched += $a; continue }
+                        }
+                        $other += $a
+                    }
+                }
+                $localIps = $(if ($matched.Count) { $matched } else { $other })
+            } catch { }
+            $q = New-Object System.Collections.Generic.List[byte]
+            $q.AddRange([byte[]](0,0, 0,0, 0,1, 0,0, 0,0, 0,0))
+            foreach ($lb in @('_adb-tls-connect', '_tcp', 'local')) { $b = [Text.Encoding]::ASCII.GetBytes($lb); $q.Add([byte]$b.Length); $q.AddRange($b) }
+            $q.Add(0); $q.AddRange([byte[]](0,12, 0x80,1))
+            $qBytes = $q.ToArray()
+            $mcast = [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Parse('224.0.0.251'), 5353)
+            foreach ($lip in $localIps) {
+                $udp = $null
+                try {
+                    $udp = [System.Net.Sockets.UdpClient]::new([System.Net.IPEndPoint]::new([System.Net.IPAddress]::Parse($lip), 0))
+                    $udp.Client.ReceiveTimeout = 600
+                    [void]$udp.Send($qBytes, $qBytes.Length, $mcast)
+                    Start-Sleep -Milliseconds 250
+                    [void]$udp.Send($qBytes, $qBytes.Length, $mcast)
+                    $sw = [Diagnostics.Stopwatch]::StartNew()
+                    while ($sw.ElapsedMilliseconds -lt 1500) {
+                        $rem = [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Any, 0)
+                        $pkt = try { $udp.Receive([ref]$rem) } catch { break }
+                        if (-not $pkt -or $pkt.Length -lt 12) { continue }
+                        $qd = ([int]$pkt[4] -shl 8) -bor $pkt[5]
+                        $rrs = (([int]$pkt[6] -shl 8) -bor $pkt[7]) + (([int]$pkt[8] -shl 8) -bor $pkt[9]) + (([int]$pkt[10] -shl 8) -bor $pkt[11])
+                        $off = 12
+                        for ($i = 0; $i -lt $qd -and $off -lt $pkt.Length; $i++) { [void](Read-DnsName $pkt ([ref]$off)); $off += 4 }
+                        $srvs = @(); $aRecs = @{}
+                        for ($i = 0; $i -lt $rrs -and $off + 10 -le $pkt.Length; $i++) {
+                            $rn = Read-DnsName $pkt ([ref]$off)
+                            if ($off + 10 -gt $pkt.Length) { break }
+                            $rt = ([int]$pkt[$off] -shl 8) -bor $pkt[$off + 1]
+                            $rl = ([int]$pkt[$off + 8] -shl 8) -bor $pkt[$off + 9]
+                            $off += 10; $ro = $off
+                            if ($ro + $rl -gt $pkt.Length) { break }
+                            if ($rt -eq 33 -and $rl -ge 7) {
+                                $pt = ([int]$pkt[$ro + 4] -shl 8) -bor $pkt[$ro + 5]
+                                $ho = $ro + 6; $tgt = (Read-DnsName $pkt ([ref]$ho)).ToLowerInvariant()
+                                $srvs += [pscustomobject]@{ name = $rn; port = $pt; host = $tgt }
+                            }
+                            elseif ($rt -eq 1 -and $rl -eq 4) {
+                                $aRecs[$rn.ToLowerInvariant()] = "$($pkt[$ro]).$($pkt[$ro + 1]).$($pkt[$ro + 2]).$($pkt[$ro + 3])"
+                            }
+                            $off += $rl
+                        }
+                        foreach ($sv in $srvs) {
+                            $mip = $(if ($aRecs.ContainsKey($sv.host)) { $aRecs[$sv.host] } else { $rem.Address.ToString() })
+                            $inst = ($sv.name -split '\.')[0]
+                            $mser = $(if ($inst -match '^adb-(.+)-[^-]+$') { $Matches[1] } else { '' })
+                            $k = "${mip}:$($sv.port)"
+                            if (-not $seen[$k]) { $seen[$k] = $true; $out += [pscustomobject]@{ ip = $mip; port = $sv.port; serial = $mser } }
+                        }
+                        if ($hw -and @($out | Where-Object { $_.serial -eq $hw }).Count) { break }
+                    }
+                } catch { } finally { if ($udp) { try { $udp.Close(); $udp.Dispose() } catch { } } }
+            }
+            $out
+        }
         $devs = @(Get-Dev)
+        if (-not $devs.Count) {
+            # спочатку швидкий mDNS-пошук: знаходить порт і нову IP за серійником без сканування портів
+            $mdns = @(Get-AdbMdns)
+            $cands = @()
+            if ($hw) {
+                $cands = @($mdns | Where-Object { $_.serial -eq $hw }) + @($mdns | Where-Object { $_.serial -ne $hw -and ($ips -contains $_.ip) })
+            }
+            elseif ($ips.Count) { $cands = @($mdns | Where-Object { $ips -contains $_.ip }) }
+            else { $cands = $mdns }
+            foreach ($mc in $cands) {
+                & $adb connect "$($mc.ip):$($mc.port)" 2>$null | Out-Null
+                $devs = @(Get-Dev); if ($devs.Count) { break }
+            }
+        }
         if (-not $devs.Count -and $ips.Count) {
             # IP змінилась? шукаємо MAC телефона в ARP; якщо нема - «простукуємо» підмережу, щоб таблиця заповнилась
             if ($mac) {
                 $nip = @(Get-Arp | Where-Object { $_[1] -eq $mac } | ForEach-Object { $_[0] })
                 if (-not $nip.Count) {
-                    $pre = $ips[0] -replace '\.\d+$', '.'; $pts = @()
-                    foreach ($i in 1..254) { $pts += ([System.Net.NetworkInformation.Ping]::new()).SendPingAsync("$pre$i", 400) }
-                    try { [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$pts, 1500) } catch { }
+                    $pre = $ips[0] -replace '\.\d+$', '.'; $pgs = @(); $pts = @()
+                    try {
+                        foreach ($i in 1..254) { $pg = [System.Net.NetworkInformation.Ping]::new(); $pgs += $pg; $pts += $pg.SendPingAsync("$pre$i", 400) }
+                        try { [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$pts, 1500) } catch { }
+                    }
+                    finally { foreach ($pg in $pgs) { try { $pg.SendAsyncCancel(); $pg.Dispose() } catch { } } }
                     $nip = @(Get-Arp | Where-Object { $_[1] -eq $mac } | ForEach-Object { $_[0] })
                 }
                 $ips = @(@($nip) + $ips | Select-Object -Unique)
             }
-            # бездротове налагодження: порт змінюється при кожному вмиканні - пробуємо запам'ятований, потім скануємо порти
+            # бездротове налагодження: порт змінюється при кожному вмиканні - пробуємо запам'ятований, потім скануємо лише якщо телефон у мережі
             :byip foreach ($x in $ips) {
                 if ($port) { & $adb connect "${x}:$port" 2>$null | Out-Null; $devs = @(Get-Dev); if ($devs.Count) { break byip } }
-                for ($sp = 1024; $sp -lt 65536; $sp += 2000) {
+                if (-not (Test-HostOnLan $x)) { continue }
+                if (Test-Port $x 5555) { & $adb connect "${x}:5555" 2>$null | Out-Null; $devs = @(Get-Dev); if ($devs.Count) { break byip } }
+                for ($sp = 30000; $sp -lt 65536; $sp += 2000) {
                     $en = [Math]::Min($sp + 1999, 65535); $cl = @(); $ts = @()
                     foreach ($pt in $sp..$en) { $c = [System.Net.Sockets.TcpClient]::new(); $cl += , @($pt, $c); $ts += $c.ConnectAsync($x, $pt) }
                     try { [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$ts, 500) } catch { }
@@ -669,7 +929,7 @@ function Start-PhoneFetch([string]$key) {
                 $nv = @($port, $nh, $lastIp, $mac)
                 if (($nv -join '|') -ne ($st -join '|')) { Set-Content $cache $nv -ErrorAction SilentlyContinue }
             } catch { }
-            return $o
+            return ($o + "`n@@SER:$s")
         }
         'NODEV'
     } @($script:adb, [string]$ph.ip, [string]$ph.cache, [string]$ph.serial)
@@ -677,17 +937,19 @@ function Start-PhoneFetch([string]$key) {
 function Update-PhoneCard([string]$key, [string]$t) {
     $ph = $script:phones[$key]
     if ($t -notmatch 'level:\s*(\d+)') {
+        $ph.activeSerial = ''
         $ph.pct.Text = '--'; $ph.txt.Text = 'Не підключено'; $ph.fill.Width = 1; $ph.bolt.Visibility = 'Collapsed'
         if ($ph.ip) { $script:extraNext[$key] = (Get-Date).AddMinutes(5) }
         Set-CardWarn $script:extraCards[$key][1] 0; Set-PhoneVisible $key $false; return
     }
     Set-PhoneVisible $key $true
     $lv = [int]$Matches[1]
+    $ph.activeSerial = $(if ($t -match '(?m)^@@SER:(.+)$') { $Matches[1].Trim() } else { '' })
     if (-not $ph.name -and $t -match '^\s*([^\r\n@][^\r\n]*)') { $script:extraCards[$key][2].Text = 'Телефон · ' + $Matches[1].Trim() }
     $stc = $(if ($t -match 'status:\s*(\d+)') { [int]$Matches[1] } else { 0 })
     $plug = ($t -match '(AC|USB|Wireless) powered:\s*true')
     $chg = ($stc -eq 2 -or $plug)
-    $tp = $(if ($t -match 'temperature:\s*(\d+)') { [int]$Matches[1] / 10 } else { $null })
+    $tp = $(if ($t -match 'temperature:\s*(-?\d+)') { [int]$Matches[1] / 10 } else { $null })
     Set-CardWarn $script:extraCards[$key][1] (Get-BatWarn $lv $chg)
     $ph.pct.Text = "$lv%"
     $ph.bolt.Visibility = $(if ($chg) { 'Visible' } else { 'Collapsed' })
@@ -695,6 +957,7 @@ function Update-PhoneCard([string]$key, [string]$t) {
     $ph.fill.Background = Br $(if ($chg) { '#47A8FF' } elseif ($lv -le [int]$cfg.batLow) { '#FF5A4D' } elseif ($lv -le [int]$cfg.batWarn) { '#FFB547' } else { '#47C97A' })
     # скільки лишилось / до повного заряду, напруга, макс. струм
     $vv = $(if ($t -match '(?m)^\s*voltage:\s*(\d+)') { [double]$Matches[1] / 1000 } else { 0 })
+    if ($vv -gt 100) { $vv /= 1000 }
     $tr = ''
     if ($t -match '(?i)(charge|battery|discharge) time remaining:\s*\+?(?:(\d+)d)?\s*(?:(\d+)h)?\s*(?:(\d+)m)?') {
         $mins = 1440 * [int]$Matches[2] + 60 * [int]$Matches[3] + [int]$Matches[4]
@@ -704,7 +967,7 @@ function Update-PhoneCard([string]$key, [string]$t) {
     $l2 = @($tr); if ($vv -gt 0) { $l2 += "$(Fmt $vv '0.00') В" }; if ($mc -gt 0.05) { $l2 += "до $(Fmt $mc '0.0') А" }
     $ph.l2.Text = (($l2 | Where-Object { $_ }) -join ' · ')
     # зв'язок: Wi-Fi і стільниковий
-    $ph.l3.Text = $(if ($t -match 'SSID:\s*"([^"]*)".*?RSSI:\s*(-?\d+)') { "Wi-Fi $($Matches[1]) · $($Matches[2]) дБм" } else { 'Wi-Fi не підключено' })
+    $ph.l3.Text = $(if ($t -match 'SSID:\s*"([^"]+)"[^\r\n]*?RSSI:\s*(-?\d+)') { "Wi-Fi $($Matches[1]) · $($Matches[2]) дБм" } else { 'Wi-Fi не підключено' })
     $tel = ''
     if ($t -match '(?s)@@TEL(.*?)@@BS') {
         $ts = $Matches[1]
@@ -734,7 +997,7 @@ $spBody = [StackPanel]::new()
 foreach ($c in $spImg, $spCap, $spKp, $spWind, $spFl) { [void]$spBody.Children.Add($c) }
 Add-ExtraCard 'space' 'Сонце й космічна погода' $spBody
 $script:sunBands = @(@('0193', '193 Å · корона'), @('0304', '304 Å · хромосфера'), @('HMIIC', 'видимий диск'))
-$script:sunIdx = 0; $script:sunTime = ''
+$script:sunIdx = 0; $script:sunTime = ''; $script:sunPending = $null
 function Set-SunImage {
     $bd = $script:sunBands[$script:sunIdx]
     $bi = [System.Windows.Media.Imaging.BitmapImage]::new()
@@ -742,19 +1005,21 @@ function Set-SunImage {
     $bi.UriSource = [Uri]::new("https://sdo.gsfc.nasa.gov/assets/img/latest/latest_256_$($bd[0]).jpg?t=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())")
     $bi.CreateOptions = 'IgnoreImageCache'
     $bi.EndInit()
-    $spImg.Source = $bi
+    $script:sunPending = $bi
+    $bi.Add_DownloadCompleted({ param($s, $e) if ($s -eq $script:sunPending) { $spImg.Source = $s } })
+    if (-not $bi.IsDownloading) { $spImg.Source = $bi }
     $spCap.Text = "SDO · $($bd[1])"
     $spImg.ToolTip = "NASA SDO. Клік змінює діапазон: 193 Å (корональні діри), 304 Å (протуберанці), видимий диск (плями). Оновлено $($script:sunTime)"
 }
-$spImg.Add_MouseLeftButtonUp({ if ($script:placed) { $script:sunIdx = ($script:sunIdx + 1) % $script:sunBands.Count; Set-SunImage } })
+$spImg.Add_MouseLeftButtonUp({ if ($script:placed -and -not $script:editMode -and -not $script:wasDrag) { $script:sunIdx = ($script:sunIdx + 1) % $script:sunBands.Count; Set-SunImage } })
 $script:extraStart['space'] = {
     $script:extraNext['space'] = (Get-Date).AddMinutes(15)
     $sb = {
         $h = { param($u) $r = Invoke-WebRequest $u -TimeoutSec 20 -UseBasicParsing; if ($r.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($r.Content) } else { [string]$r.Content } }
         $o = @{}
         try { $k = (& $h 'https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json') | ConvertFrom-Json; $o.kp = @($k)[-1].Kp } catch { }
-        try { $o.wind = ((& $h 'https://services.swpc.noaa.gov/products/summary/solar-wind-speed.json') | ConvertFrom-Json).proton_speed } catch { }
-        try { $o.flare = ((& $h 'https://services.swpc.noaa.gov/json/goes/primary/xray-flares-latest.json') | ConvertFrom-Json).current_class } catch { }
+        try { $w = (& $h 'https://services.swpc.noaa.gov/products/summary/solar-wind-speed.json') | ConvertFrom-Json; $o.wind = @($w)[-1].proton_speed } catch { }
+        try { $fl = (& $h 'https://services.swpc.noaa.gov/json/goes/primary/xray-flares-latest.json') | ConvertFrom-Json; $o.flare = @($fl)[-1].current_class } catch { }
         $o | ConvertTo-Json -Compress
     }
     Start-ExtraJob 'space' $sb @()
@@ -799,7 +1064,7 @@ function Update-Procs {
             $memBy[$n] = [double]$memBy[$n] + $pr.WorkingSet64
             $cpu = $pr.TotalProcessorTime.TotalSeconds; $seen[$pr.Id] = $cpu
             $pv = $script:prcPrev[$pr.Id]
-            if ($null -ne $pv -and $dt -gt 0.5) { $cpuBy[$n] = [double]$cpuBy[$n] + ($cpu - $pv) / $dt / $script:prcCores * 100 }
+            if ($null -ne $pv -and $dt -gt 0.5 -and $cpu -ge $pv) { $cpuBy[$n] = [double]$cpuBy[$n] + ($cpu - $pv) / $dt / $script:prcCores * 100 }
         }
         catch { }
         finally { $pr.Dispose() }
@@ -851,21 +1116,6 @@ $script:extraHandlers['hist'] = {
     $script:extraCards['hist'][2].Text = 'Наука цього дня · ' + (Get-Date).ToString('d MMMM', $ukc)
     if ($script:histItems.Count) { Step-History $false } else { $hsYear.Text = ''; $hsText.Text = 'На цю дату в науці нічого відомого не знайшлось.' }
 }
-# ---------------- спільне: показати / сховати картку, що має сенс лише коли є дані (телефон, медіа, ТВ) ----------------
-function Set-ExtraVisible([string]$key, [bool]$on) {
-    $c = $script:extraCards[$key][1]
-    $new = $(if ($on -and (Test-Show $key)) { 'Visible' } else { 'Collapsed' })
-    if ($c.Visibility -ne $new) { $c.Visibility = $new; if ($script:placed) { $win.UpdateLayout(); Update-Fit; Update-Mirrors } }
-}
-function New-IconBtn([string]$glyph, [string]$tip, [scriptblock]$onClick, [double]$size = 14) {
-    $t = TB $glyph $size 'Normal' '#D5DEE7'; $t.FontFamily = 'Segoe MDL2 Assets'; $t.Cursor = [System.Windows.Input.Cursors]::Hand
-    $t.Margin = '0,0,0,0'; $t.Padding = '7,3,7,3'; $t.ToolTip = $tip; $t.Background = [Brushes]::Transparent; $t.VerticalAlignment = 'Center'
-    $t.Add_MouseEnter({ param($s, $e) $s.Foreground = Br '#FFFFFF'; $s.Background = Br '#22FFFFFF' })
-    $t.Add_MouseLeave({ param($s, $e) $s.Foreground = Br '#D5DEE7'; $s.Background = [Brushes]::Transparent })
-    $t.Add_PreviewMouseLeftButtonDown($onClick)
-    $t
-}
-
 # ---------------- зараз грає (системна панель медіа Windows: YouTube у браузері, AIMP, Spotify...) ----------------
 $mdArt = [System.Windows.Controls.Image]::new(); $mdArt.Width = 44; $mdArt.Height = 44; $mdArt.Stretch = 'UniformToFill'; $mdArt.Margin = '0,0,8,0'; $mdArt.VerticalAlignment = 'Top'
 $mdArt.Clip = [RectangleGeometry]::new([Rect]::new(0, 0, 44, 44), 5, 5)
@@ -941,11 +1191,14 @@ function Set-MediaArtFile([string]$dir) {
     if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { return }
     $f = Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(cover|folder|front|album)\.(jpe?g|png)$' } | Select-Object -First 1
     if (-not $f) { return }
+    $ms = $null
     try {
-        $bi = [System.Windows.Media.Imaging.BitmapImage]::new(); $bi.BeginInit(); $bi.StreamSource = [System.IO.MemoryStream]::new([System.IO.File]::ReadAllBytes($f.FullName))
+        $ms = [System.IO.MemoryStream]::new([System.IO.File]::ReadAllBytes($f.FullName))
+        $bi = [System.Windows.Media.Imaging.BitmapImage]::new(); $bi.BeginInit(); $bi.StreamSource = $ms
         $bi.DecodePixelWidth = 88; $bi.CacheOption = 'OnLoad'; $bi.EndInit(); $bi.Freeze(); $mdArt.Source = $bi; $mdArt.Visibility = 'Visible'
     }
     catch { }
+    finally { if ($ms) { $ms.Dispose() } }
 }
 $mdPrev = New-IconBtn ([string][char]0xE892) 'Попередній' { param($s, $e) $e.Handled = $true; Send-MediaCmd 'prev' }
 $mdPlay = New-IconBtn ([string][char]0xE768) 'Пуск / пауза' { param($s, $e) $e.Handled = $true; Send-MediaCmd 'toggle'; $mdPlay.Text = $(if ($mdPlay.Text -eq [string][char]0xE769) { [string][char]0xE768 } else { [string][char]0xE769 }) } 16
@@ -955,7 +1208,15 @@ foreach ($x in $mdPrev, $mdPlay, $mdNext) { [void]$mdBtns.Children.Add($x) }
 $mdBody = [StackPanel]::new(); [void]$mdBody.Children.Add($mdTop); [void]$mdBody.Children.Add($mdPos); [void]$mdBody.Children.Add($mdBtns)
 Add-ExtraCard 'media' 'Зараз грає' $mdBody
 $script:extraCards['media'][1].Visibility = 'Collapsed'
-$script:mdProc = $null; $script:mdRead = $null; $script:mdStartAt = [datetime]::MinValue; $script:mdKey = ''
+$script:mdProc = $null; $script:mdRead = $null; $script:mdStartAt = [datetime]::MinValue; $script:mdKey = ''; $script:mdSmtcArt = $null
+function Stop-MediaHelper {
+    if ($script:mdProc) {
+        try { if (-not $script:mdProc.HasExited) { $script:mdProc.Kill() } } catch { }
+        try { $script:mdProc.Dispose() } catch { }
+        $script:mdProc = $null; $script:mdRead = $null
+    }
+    if ($script:mdCmdFile -and (Test-Path -LiteralPath $script:mdCmdFile)) { Remove-Item -LiteralPath $script:mdCmdFile -Force -ErrorAction SilentlyContinue }
+}
 function Start-MediaHelper {
     $script:mdStartAt = (Get-Date).AddSeconds(30)
     $hp = Join-Path $root 'media-helper.ps1'; if (-not (Test-Path -LiteralPath $hp)) { return }
@@ -974,7 +1235,7 @@ function Get-AppLabel([string]$a) {
     switch -regex ($a) { '^chrome$' { 'Chrome' } '^msedge$' { 'Edge' } '^firefox$' { 'Firefox' } '^spotify' { 'Spotify' } '^aimp' { 'AIMP' } default { if ($a) { $a.Substring(0, 1).ToUpper() + $a.Substring(1) } else { '' } } }
 }
 function Receive-Media {
-    if (-not (Test-Show 'media')) { return }
+    if (-not (Test-Show 'media')) { Stop-MediaHelper; return }
     if (-not $script:mdProc -or $script:mdProc.HasExited) {
         if (-not ($script:mdRead -and -not $script:mdRead.IsCompleted) -and (Get-Date) -ge $script:mdStartAt) { Start-MediaHelper }
         Show-Media; return
@@ -984,15 +1245,16 @@ function Receive-Media {
         $ln = $script:mdRead.Result
         if ($null -eq $ln) { $script:mdRead = $null; break }
         if ($ln.StartsWith('{"art"')) {
+            $ms = $null
             try {
                 $a = $ln | ConvertFrom-Json
-                if ($a.key -eq $script:mdKey) {
-                    $bi = [System.Windows.Media.Imaging.BitmapImage]::new(); $bi.BeginInit(); $bi.StreamSource = [System.IO.MemoryStream]::new([Convert]::FromBase64String($a.art))
-                    $bi.DecodePixelWidth = 88; $bi.CacheOption = 'OnLoad'; $bi.EndInit(); $bi.Freeze()
-                    $mdArt.Source = $bi; $mdArt.Visibility = 'Visible'
-                }
+                $ms = [System.IO.MemoryStream]::new([Convert]::FromBase64String($a.art))
+                $bi = [System.Windows.Media.Imaging.BitmapImage]::new(); $bi.BeginInit(); $bi.StreamSource = $ms
+                $bi.DecodePixelWidth = 88; $bi.CacheOption = 'OnLoad'; $bi.EndInit(); $bi.Freeze()
+                $script:mdSmtcArt = @{ key = [string]$a.key; img = $bi }
             }
             catch { }
+            finally { if ($ms) { $ms.Dispose() } }
         }
         else { $state = $ln }
         $script:mdRead = $script:mdProc.StandardOutput.ReadLineAsync()
@@ -1032,7 +1294,11 @@ function Show-Media {
     if (-not $smtcOn) { $script:mdSrc = ''; Set-ExtraVisible 'media' $false; return }
     $script:mdSrc = 'smtc'
     $k = "$($o.app)|$($o.title)|$($o.artist)"
-    if ($k -ne $script:mdKey) { $script:mdKey = $k; $script:mdCoverDir = $null; $mdArt.Source = $null; $mdArt.Visibility = 'Collapsed' }
+    if ($k -ne $script:mdKey) { $script:mdKey = $k; $script:mdCoverDir = $null }
+    if ($script:mdSmtcArt -and $script:mdSmtcArt.key -eq $k) {
+        if ($mdArt.Source -ne $script:mdSmtcArt.img) { $mdArt.Source = $script:mdSmtcArt.img; $mdArt.Visibility = 'Visible' }
+    }
+    else { $mdArt.Source = $null; $mdArt.Visibility = 'Collapsed' }
     $mdTitle.Text = $o.title; $mdTitle.ToolTip = $o.title
     $mdArtist.Text = $o.artist; $mdArtist.Visibility = $(if ($o.artist) { 'Visible' } else { 'Collapsed' })
     $mdApp.Text = Get-AppLabel $o.app; $mdPos.Visibility = 'Collapsed'
@@ -1056,7 +1322,11 @@ if ($script:tvOn) {
         if (-not $p.key) { return }
         try {
             $th = $(if ((Get-Process -Id $PID).Name -match '^pwsh') { (Get-Process -Id $PID).Path } else { $pc = Get-Command pwsh.exe -ErrorAction SilentlyContinue; if ($pc) { $pc.Source } else { (Get-Process -Id $PID).Path } })   # tv.ps1 надійно працює лише в PowerShell 7 (у 5.1 ТВ мовчить)
-            $tvIp = [string]$cfg['tvIp']; $tvLog = Join-Path $env:TEMP 'dw-tv.log'; Start-Process $th -WindowStyle Hidden -RedirectStandardOutput $tvLog -RedirectStandardError ($tvLog + '.err') -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$($script:tvScript)`"", '-Ip', $tvIp, '-Keys', $p.key, '-Repeat', $p.n, '-DelayMs', 150
+            $tvIp = [string]$cfg['tvIp']
+            $psi = [System.Diagnostics.ProcessStartInfo]::new($th, "-NoProfile -ExecutionPolicy Bypass -File `"$($script:tvScript)`" -Ip $tvIp -Keys $($p.key) -Repeat $($p.n) -DelayMs 150")
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+            $pr = [System.Diagnostics.Process]::Start($psi)
+            if ($pr) { $pr.Dispose() }
             Log "tv: $($p.key) x$($p.n)"
         }
         catch { Log "tv send: $($_.Exception.Message)" }
@@ -1095,11 +1365,126 @@ if ($script:tvOn) {
     $script:extraNext['tv'] = Get-Date
 }
 
+# ---------------- таймер / Pomodoro (5 / 15 / 25 хв, +5, колесо миші ±1 хв) ----------------
+$tmDisp = TB '25:00' 24 'Light' '#8A97A6' 'Center'; $tmDisp.Margin = '0,-2,0,0'; $tmDisp.ToolTip = 'Колесо миші: ±1 хв'
+$tmSub = TB 'Оберіть час' 9 'Normal' '#8FA3B5' 'Center'; $tmSub.Opacity = 0.85
+$tmBar = [Grid]::new(); $tmBar.Height = 3; $tmBar.Margin = '0,4,0,4'; $tmBar.Visibility = 'Collapsed'
+$tmBarA = [ColumnDefinition]::new(); $tmBarB = [ColumnDefinition]::new(); [void]$tmBar.ColumnDefinitions.Add($tmBarA); [void]$tmBar.ColumnDefinitions.Add($tmBarB)
+$tmTrk = [Border]::new(); $tmTrk.Background = Br '#33FFFFFF'; $tmTrk.CornerRadius = 1.5; [Grid]::SetColumnSpan($tmTrk, 2)
+$tmFill = [Border]::new(); $tmFill.Background = Br '#47A8FF'; $tmFill.CornerRadius = 1.5
+[void]$tmBar.Children.Add($tmTrk); [void]$tmBar.Children.Add($tmFill)
+$script:tmTotal = 1500; $script:tmRem = 0; $script:tmEnd = $null; $script:tmRun = $false; $script:tmPreset = 25; $script:tmAlarm = 0; $script:tmDoneAt = [datetime]::MinValue
+function Update-TimerUi {
+    $sec = $(if ($script:tmRun -and $script:tmEnd) { [Math]::Max(0, [int][Math]::Ceiling(($script:tmEnd - (Get-Date)).TotalSeconds)) } else { [int]$script:tmRem })
+    if (-not $script:tmRun -and $sec -le 0 -and $script:tmAlarm -le 0) {
+        $tmDisp.Text = ('{0:00}:00' -f $script:tmPreset); $tmDisp.Foreground = Br '#8A97A6'
+        $tmSub.Text = 'Готовий'; $tmBar.Visibility = 'Collapsed'
+        $tmPlay.Text = [string][char]0xE768
+        Set-CardWarn $script:extraCards['timer'][1] 0
+        return
+    }
+    $m = [int][Math]::Floor($sec / 60); $s = $sec % 60
+    $tmDisp.Text = $(if ($m -ge 60) { '{0}:{1:00}:{2:00}' -f [int][Math]::Floor($m / 60), ($m % 60), $s } else { '{0:00}:{1:00}' -f $m, $s })
+    $tmBar.Visibility = 'Visible'
+    $fr = $(if ($script:tmTotal -gt 0) { [Math]::Max(0.0, [Math]::Min(1.0, $sec / $script:tmTotal)) } else { 0.0 })
+    $tmBarA.Width = [GridLength]::new([Math]::Max($fr, 0.001), 'Star'); $tmBarB.Width = [GridLength]::new([Math]::Max(1 - $fr, 0.001), 'Star')
+    if ($script:tmAlarm -gt 0) {
+        $tmDisp.Foreground = Br '#FF5A4D'; $tmFill.Background = Br '#FF5A4D'; $tmSub.Text = 'Час вийшов!'
+        $tmPlay.Text = [string][char]0xE768
+        Set-CardWarn $script:extraCards['timer'][1] 2
+    }
+    elseif ($script:tmRun) {
+        $c = $(if ($sec -le 60) { '#FFB547' } else { '#47A8FF' })
+        $tmDisp.Foreground = Br $c; $tmFill.Background = Br $c
+        $tmSub.Text = "до $($script:tmEnd.ToString('HH:mm'))"
+        $tmPlay.Text = [string][char]0xE769
+        Set-CardWarn $script:extraCards['timer'][1] $(if ($sec -le 30) { 1 } else { 0 })
+    }
+    else {
+        $tmDisp.Foreground = Br '#FFB547'; $tmFill.Background = Br '#FFB547'; $tmSub.Text = 'На паузі'
+        $tmPlay.Text = [string][char]0xE768
+        Set-CardWarn $script:extraCards['timer'][1] 0
+    }
+}
+function Start-TimerMin([int]$mins) {
+    $script:tmPreset = $mins; $script:tmTotal = $mins * 60; $script:tmRem = $script:tmTotal
+    $script:tmEnd = (Get-Date).AddSeconds($script:tmTotal); $script:tmRun = $true; $script:tmAlarm = 0
+    Update-TimerUi
+}
+function Add-TimerSec([int]$delta) {
+    $script:tmAlarm = 0
+    $cur = $(if ($script:tmRun -and $script:tmEnd) { [Math]::Max(0, [int][Math]::Ceiling(($script:tmEnd - (Get-Date)).TotalSeconds)) } else { [int]$script:tmRem })
+    if ($cur -le 0 -and $delta -gt 0) { Start-TimerMin ([Math]::Max(1, [int][Math]::Round($delta / 60))); return }
+    $nxt = [Math]::Max(0, [Math]::Min(36000, $cur + $delta))
+    if ($nxt -le 0) { Reset-Timer; return }
+    if ($nxt -gt $script:tmTotal) { $script:tmTotal = $nxt }
+    $script:tmRem = $nxt
+    if ($script:tmRun) { $script:tmEnd = (Get-Date).AddSeconds($nxt) }
+    Update-TimerUi
+}
+function Toggle-Timer {
+    if ($script:tmAlarm -gt 0) { Reset-Timer; return }
+    if ($script:tmRun) {
+        $script:tmRem = [Math]::Max(1, [int][Math]::Ceiling(($script:tmEnd - (Get-Date)).TotalSeconds))
+        $script:tmRun = $false; $script:tmEnd = $null
+    }
+    else {
+        if ($script:tmRem -le 0) { Start-TimerMin $script:tmPreset; return }
+        $script:tmEnd = (Get-Date).AddSeconds($script:tmRem); $script:tmRun = $true
+    }
+    Update-TimerUi
+}
+function Reset-Timer {
+    $script:tmRun = $false; $script:tmRem = 0; $script:tmEnd = $null; $script:tmAlarm = 0
+    Update-TimerUi
+}
+function Update-Timer {
+    if ($script:tmRun -and $script:tmEnd) {
+        if ((Get-Date) -ge $script:tmEnd) {
+            $script:tmRun = $false; $script:tmRem = 0; $script:tmEnd = $null; $script:tmAlarm = 3; $script:tmDoneAt = Get-Date
+            try { [System.Media.SystemSounds]::Exclamation.Play() } catch { }
+            if ($script:ni) { try { $script:ni.ShowBalloonTip(6000, 'Таймер завершено', "$($script:tmPreset) хв вийшли", 'Info') } catch { } }
+            Log "timer done ($($script:tmPreset)m)"
+        }
+        Update-TimerUi
+    }
+    elseif ($script:tmAlarm -gt 0) {
+        if ($script:tmAlarm -gt 1) { try { [System.Media.SystemSounds]::Exclamation.Play() } catch { } }
+        $script:tmAlarm = [Math]::Max(1, $script:tmAlarm - 1)
+        if (((Get-Date) - $script:tmDoneAt).TotalSeconds -ge 60) { $script:tmAlarm = 0; Update-TimerUi }
+    }
+}
+function New-PillBtn([string]$label, [string]$tip, [scriptblock]$onClick) {
+    $b = [Border]::new(); $b.CornerRadius = 4; $b.Background = Br '#18FFFFFF'; $b.Padding = '5,2,5,2'; $b.Margin = '2,0,2,0'; $b.Cursor = [System.Windows.Input.Cursors]::Hand; $b.ToolTip = $tip
+    $tb = TB $label 9.5 'SemiBold' '#D5DEE7' 'Center'; $tb.IsHitTestVisible = $false; $b.Child = $tb
+    $b.Add_MouseEnter({ param($s, $e) $s.Background = Br '#35FFFFFF'; $s.Child.Foreground = Br '#FFFFFF' })
+    $b.Add_MouseLeave({ param($s, $e) $s.Background = Br '#18FFFFFF'; $s.Child.Foreground = Br '#D5DEE7' })
+    $b.Add_PreviewMouseLeftButtonDown($onClick)
+    $b
+}
+$tmPresets = [StackPanel]::new(); $tmPresets.Orientation = 'Horizontal'; $tmPresets.HorizontalAlignment = 'Center'; $tmPresets.Margin = '0,3,0,0'
+foreach ($pm in 5, 15, 25) {
+    $pb = New-PillBtn "$pm" "Запустити на $pm хв" { param($s, $e) $e.Handled = $true; Start-TimerMin ([int]$s.Tag) }
+    $pb.Tag = $pm; [void]$tmPresets.Children.Add($pb)
+}
+$pPlus = New-PillBtn '+5' 'Додати 5 хв' { param($s, $e) $e.Handled = $true; Add-TimerSec 300 }
+[void]$tmPresets.Children.Add($pPlus)
+$tmPlay = New-IconBtn ([string][char]0xE768) 'Пуск / пауза' { param($s, $e) $e.Handled = $true; Toggle-Timer } 14
+$tmReset = New-IconBtn ([string][char]0xE72C) 'Скинути' { param($s, $e) $e.Handled = $true; Reset-Timer } 13
+$tmBtns = [StackPanel]::new(); $tmBtns.Orientation = 'Horizontal'; $tmBtns.HorizontalAlignment = 'Center'; $tmBtns.Margin = '0,2,0,0'
+foreach ($x in $tmPlay, $tmReset) { [void]$tmBtns.Children.Add($x) }
+$tmBody = [StackPanel]::new()
+foreach ($x in $tmDisp, $tmSub, $tmBar, $tmPresets, $tmBtns) { [void]$tmBody.Children.Add($x) }
+Add-ExtraCard 'timer' 'Таймер' $tmBody
+$script:extraCards['timer'][1].Add_MouseWheel({ param($s, $e) $e.Handled = $true; Add-TimerSec $(if ($e.Delta -gt 0) { 60 } else { -60 }) })
+Update-TimerUi
+
 # ---------------- спільні: ширина, початок, тік ----------------
 foreach ($k in 'alert', 'air', 'rates', 'hist', 'space') { $script:extraNext[$k] = Get-Date }
 function Update-ExtraTick($now) {
     Receive-ExtraJobs
     Receive-Media
+    Update-Timer
     foreach ($k in @($script:extraNext.Keys)) {
         if (-not (Test-Show $k)) { continue }
         if ($now -ge $script:extraNext[$k]) { $stt = $script:extraStart[$k]; & $stt }
@@ -1138,7 +1523,15 @@ function Save-Placement {
     $cfg['placement'] = [ordered]@{ right = @($r); left = @($l) }
     $cfg.Remove('order'); $cfg.Remove('side'); Save-Cfg
 }
-Save-Placement
+# записуємо placement при старті лише якщо мігрували старі order/side або склад карток змінився
+$needSavePl = (-not $pl) -or ($null -ne $cfg['order']) -or ($null -ne $cfg['side'])
+if (-not $needSavePl) {
+    $curR = (@($script:order | Where-Object { (Get-CardCol $_) -eq 'c1' }) -join ',')
+    $curL = (@($script:order | Where-Object { (Get-CardCol $_) -eq 'c2' }) -join ',')
+    $oldR = (@($pl.right) -join ','); $oldL = (@($pl.left) -join ',')
+    if ($curR -ne $oldR -or $curL -ne $oldL) { $needSavePl = $true }
+}
+if ($needSavePl) { Save-Placement }
 function Set-CardOrder {
     foreach ($k in $script:order) {
         $c = $script:cardMap[$k][1]; $tgt = $(if ((Get-CardCol $k) -eq 'c2') { $Stack2 } else { $Stack })
@@ -1214,7 +1607,7 @@ $script:calOffset = 0; $script:calTouched = Get-Date
 function Update-Calendar {
     $now = Get-Date
     $script:calDay = $now.Date
-    $view = (Get-Date -Day 1).Date.AddMonths($script:calOffset)
+    $view = [datetime]::new($now.Year, $now.Month, 1).AddMonths($script:calOffset)
     $CalHead.Text = (Cap $uk.DateTimeFormat.GetMonthName($view.Month)) + ' ' + $view.Year
     $CalGrid.Children.Clear()
     foreach ($d in 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Нд') {
@@ -1277,7 +1670,20 @@ function Show-Weather($j) {
     $WxRange.Text = "{0}° / {1}°" -f [int][Math]::Round($dly.temperature_2m_max[0]), [int][Math]::Round($dly.temperature_2m_min[0])
     $WxCity.Text = $cfg.city
     $WxDesc.Text = Cap $info.t
-    $WxDetails.Text = "Відчувається {0}°`nВологість {1}%`nВітер {2} км/год {3}" -f [int][Math]::Round($cur.apparent_temperature), [int]$cur.relative_humidity_2m, [int][Math]::Round($cur.wind_speed_10m), (Get-Compass $cur.wind_direction_10m)
+    $pp0 = $(if ($dly.precipitation_probability_max -and $null -ne $dly.precipitation_probability_max[0]) { [int]$dly.precipitation_probability_max[0] } else { $null })
+    $pHpa = $(if ($null -ne $cur.pressure_msl) { [double]$cur.pressure_msl } elseif ($null -ne $cur.surface_pressure) { [double]$cur.surface_pressure } else { $null })
+    $pMm = $(if ($null -ne $pHpa) { [int][Math]::Round($pHpa * 0.750062) } else { $null })
+    $det = @(
+        ("Відчувається {0}°" -f [int][Math]::Round($cur.apparent_temperature))
+        ("Вологість {0}%" -f [int]$cur.relative_humidity_2m) + $(if ($null -ne $pp0) { " · Опади $pp0%" } else { '' })
+        ("Вітер {0} км/год {1}" -f [int][Math]::Round($cur.wind_speed_10m), (Get-Compass $cur.wind_direction_10m))
+    )
+    if ($null -ne $pMm) { $det += "Тиск $pMm мм" }
+    $WxDetails.Text = $det -join "`n"
+    $tipP = @()
+    if ($null -ne $pMm) { $tipP += "Тиск: $pMm мм рт. ст. ($([int][Math]::Round($pHpa)) гПа)" }
+    if ($null -ne $pp0) { $tipP += "Ймовірність опадів сьогодні: $pp0%" }
+    $WxDetails.ToolTip = $(if ($tipP.Count) { $tipP -join "`n" } else { $null })
     if ($dly.sunrise) {
         $inv = [System.Globalization.CultureInfo]::InvariantCulture
         $WxRise.Text = 'Схід ' + $dly.sunrise[0].Substring(11, 5); $WxSet.Text = 'Захід ' + $dly.sunset[0].Substring(11, 5)
@@ -1293,28 +1699,43 @@ function Show-Weather($j) {
         foreach ($w in @(@(1, 'Star'), @(22, 'Pixel'), @(56, 'Pixel'))) {
             $cd = [ColumnDefinition]::new(); $cd.Width = [GridLength]::new($w[0], [GridUnitType]::($w[1])); $g.ColumnDefinitions.Add($cd)
         }
-        $n = TB $uk.DateTimeFormat.GetDayName($d.DayOfWeek) 10.5; $n.VerticalAlignment = 'Center'
+        $dn = $uk.DateTimeFormat.GetDayName($d.DayOfWeek)
+        $n = TB $dn 10.5; $n.VerticalAlignment = 'Center'
         $ic = TB $fi.g 14 'Normal' $fi.c 'Center'; $ic.FontFamily = 'Segoe UI Symbol'
         $r = TB ("{0}° / {1}°" -f [int][Math]::Round($dly.temperature_2m_max[$i]), [int][Math]::Round($dly.temperature_2m_min[$i])) 10 'Normal' $null 'Right'
         $r.VerticalAlignment = 'Center'
+        $ppi = $(if ($dly.precipitation_probability_max -and $i -lt $dly.precipitation_probability_max.Count -and $null -ne $dly.precipitation_probability_max[$i]) { [int]$dly.precipitation_probability_max[$i] } else { $null })
+        $g.ToolTip = "$(Cap $dn) · $($fi.t)" + $(if ($null -ne $ppi) { " · опади $ppi%" } else { '' })
         [Grid]::SetColumn($ic, 1); [Grid]::SetColumn($r, 2)
         $g.Children.Add($n) | Out-Null; $g.Children.Add($ic) | Out-Null; $g.Children.Add($r) | Out-Null
         $WxForecast.Children.Add($g) | Out-Null
     }
 }
-function Update-Weather {
-    $url = "https://api.open-meteo.com/v1/forecast?latitude=$($cfg.lat)&longitude=$($cfg.lon)&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=auto&forecast_days=6"
+$script:wxJob = $null
+function Start-WeatherFetch {
+    if ($script:wxJob) { return }
+    $url = "https://api.open-meteo.com/v1/forecast?latitude=$($cfg.lat)&longitude=$($cfg.lon)&current=temperature_2m,apparent_temperature,relative_humidity_2m,pressure_msl,weather_code,wind_speed_10m,wind_direction_10m,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset&timezone=auto&forecast_days=6"
+    $script:wxNext = (Get-Date).AddMinutes([Math]::Max(1, [double]$cfg.weatherMinutes))
+    $script:wxJob = Start-ThreadJob -ArgumentList $url -ScriptBlock { param($u) $r = Invoke-WebRequest $u -TimeoutSec 12 -UseBasicParsing; if ($r.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($r.Content) } else { [string]$r.Content } }
+}
+function Receive-WeatherFetch {
+    $jb = $script:wxJob; if (-not $jb -or $jb.State -in 'NotStarted', 'Running') { return }
+    $script:wxJob = $null
     try {
-        $j = Invoke-RestMethod $url -TimeoutSec 8
-        $j | ConvertTo-Json -Depth 8 | Set-Content $wxCache -Encoding utf8
-        Show-Weather $j
-        $script:wxNext = (Get-Date).AddMinutes([double]$cfg.weatherMinutes)
-        Log 'weather ok'
+        if ($jb.State -eq 'Completed') {
+            $txt = (Receive-Job $jb) -join ''
+            $j = $txt | ConvertFrom-Json
+            Set-Content $wxCache $txt -Encoding utf8
+            Show-Weather $j
+            Log 'weather ok'
+        }
+        else { Log "weather fail: $($jb.State)"; $script:wxNext = (Get-Date).AddMinutes(2) }
     }
     catch {
         Log "weather fail: $($_.Exception.Message)"
         $script:wxNext = (Get-Date).AddMinutes(2)
     }
+    finally { Remove-Job $jb -Force -ErrorAction SilentlyContinue }
 }
 
 # ---------- датчики ----------
@@ -1355,7 +1776,7 @@ function Update-Stats {
     $i = 0L; $k = 0L; $u = 0L
     [void][DW]::GetSystemTimes([ref]$i, [ref]$k, [ref]$u)
     $di = $i - $script:lastIdle; $dt = ($k - $script:lastKern) + ($u - $script:lastUser)
-    if ($script:lastKern -ne 0 -and $dt -gt 0) { Set-Gauge $gCpu (100.0 * (1 - $di / $dt)) }
+    if ($script:lastKern -ne 0 -and $dt -gt 0) { Set-Gauge $gCpu ([Math]::Max(0.0, [Math]::Min(100.0, 100.0 * (1 - $di / $dt)))) }
     $script:lastIdle = $i; $script:lastKern = $k; $script:lastUser = $u
     $m = [DW+MEM]::new(); $m.len = [uint32][System.Runtime.InteropServices.Marshal]::SizeOf($m)
     if ([DW]::GlobalMemoryStatusEx([ref]$m)) { Set-Gauge $gRam $m.load }
@@ -1373,6 +1794,7 @@ function Get-BatteryInfoText {
         $b = Get-CimInstance -Namespace root\wmi -ClassName BatteryStatus -ErrorAction Stop | Select-Object -First 1
     }
     catch { $script:batWmiOk = $false; Log "battery wmi: $($_.Exception.Message)"; return $null }
+    if (-not $b) { return $null }
     $rem = [double]$b.RemainingCapacity; $full = [double]$script:batFull
     $rate = if ($b.Charging) { [double]$b.ChargeRate } elseif ($b.Discharging) { [double]$b.DischargeRate } else { 0 }
     $lines = @()
@@ -1390,12 +1812,13 @@ function Update-Battery {
     $ps = [System.Windows.Forms.SystemInformation]::PowerStatus
     if ($ps.BatteryChargeStatus -band [System.Windows.Forms.BatteryChargeStatus]::NoSystemBattery) { $BatCard.Visibility = 'Collapsed'; return }
     if (Test-Show 'battery') { $BatCard.Visibility = 'Visible' } else { return }
-    $p = [Math]::Round($ps.BatteryLifePercent * 100)
-    $BatPct.Text = "$p%"
-    $BatFill.Width = [Math]::Max(1, 31 * [Math]::Min(1.0, $ps.BatteryLifePercent))   # 31 = внутрішня ширина значка (40 - поля 3 і 6)
+    $unk = ($ps.BatteryLifePercent -lt 0 -or $ps.BatteryLifePercent -gt 1.0)
+    $p = $(if ($unk) { 0 } else { [int][Math]::Round($ps.BatteryLifePercent * 100) })
+    $BatPct.Text = $(if ($unk) { '--%' } else { "$p%" })
+    $BatFill.Width = [Math]::Max(1, 31 * $(if ($unk) { 0.0 } else { [Math]::Min(1.0, $ps.BatteryLifePercent) }))   # 31 = внутрішня ширина значка (40 - поля 3 і 6)
     $charging = [bool]($ps.BatteryChargeStatus -band [System.Windows.Forms.BatteryChargeStatus]::Charging)
-    $BatFill.Background = Br $(if ($charging) { '#47A8FF' } elseif ($p -le [int]$cfg.batLow) { '#FF5A4D' } elseif ($p -le [int]$cfg.batWarn) { '#FFB547' } else { '#47C97A' })
-    Set-CardWarn $BatCard (Get-BatWarn $p ($charging -or $ps.PowerLineStatus -eq 'Online'))
+    $BatFill.Background = Br $(if ($charging) { '#47A8FF' } elseif ($unk) { '#8A97A6' } elseif ($p -le [int]$cfg.batLow) { '#FF5A4D' } elseif ($p -le [int]$cfg.batWarn) { '#FFB547' } else { '#47C97A' })
+    Set-CardWarn $BatCard $(if ($unk) { 0 } else { Get-BatWarn $p ($charging -or $ps.PowerLineStatus -eq 'Online') })
     $BatBolt.Visibility = $(if ($ps.PowerLineStatus -eq 'Online' -or $charging) { 'Visible' } else { 'Collapsed' })
     $BatText.Text = if ($charging) { 'Заряджається' }
     elseif ($ps.PowerLineStatus -eq 'Online') { 'Від мережі' }
@@ -1436,7 +1859,7 @@ function Update-Drives {
     if ($sig -eq $script:drvSig -and $script:drvRows -and $script:drvRows.Count -eq $vis.Count) {
         for ($i = 0; $i -lt $vis.Count; $i++) {
             $d = $vis[$i]; $r = $script:drvRows[$i]
-            $used = 1 - $d.AvailableFreeSpace / $d.TotalSize; if ($used -gt $maxUsed) { $maxUsed = $used }
+            $used = $(if ($d.TotalSize -gt 0) { [Math]::Max(0.0, [Math]::Min(1.0, 1.0 - $d.AvailableFreeSpace / $d.TotalSize)) } else { 0.0 }); if ($used -gt $maxUsed) { $maxUsed = $used }
             $ft = "{0:0} ГБ" -f ($d.AvailableFreeSpace / 1GB); if ($r.free.Text -ne $ft) { $r.free.Text = $ft }
             $u3 = [Math]::Round($used, 3)
             if ($r.u -ne $u3) {
@@ -1451,7 +1874,7 @@ function Update-Drives {
     $script:drvSig = $sig; $script:drvRows = [System.Collections.ArrayList]::new()
     $Drives.Children.Clear(); $script:leds.Clear()
     foreach ($d in $vis) {
-        $used = 1 - $d.AvailableFreeSpace / $d.TotalSize; if ($used -gt $maxUsed) { $maxUsed = $used }
+        $used = $(if ($d.TotalSize -gt 0) { [Math]::Max(0.0, [Math]::Min(1.0, 1.0 - $d.AvailableFreeSpace / $d.TotalSize)) } else { 0.0 }); if ($used -gt $maxUsed) { $maxUsed = $used }
         $name = if ($d.VolumeLabel) { $d.VolumeLabel } else { 'Диск' }
         $sp = [StackPanel]::new(); $sp.Margin = $(if ($isH) { '0,2,10,2' } else { '0,3,0,3' })
         $row = [Grid]::new()
@@ -1540,14 +1963,14 @@ function Receive-EventFetch {
         if ($j.State -notin 'Completed', 'Failed', 'Stopped') { continue }
         try {
             if ($j.State -eq 'Completed') {
-                $txt = [string](Receive-Job $j)
+                $txt = (Receive-Job $j) -join "`n"
                 if ($txt -match 'BEGIN:VCALENDAR') { $script:evTexts[$k] = $txt; Set-Content (Get-CacheName $k) $txt -Encoding utf8; $changed = $true }
                 else { Log 'events: відповідь не схожа на iCal (перевірте посилання)' }
             }
-            else { Log 'events: не вдалося завантажити календар (використано кеш)' }
+            else { Log "events: не вдалося завантажити календар ($($j.State), використано кеш)" }
         }
-        catch { Log 'events: помилка обробки відповіді' }
-        Remove-Job $j -Force; $script:evJobs.Remove($k)
+        catch { Log "events: $($_.Exception.Message)" }
+        Remove-Job $j -Force -ErrorAction SilentlyContinue; $script:evJobs.Remove($k)
     }
     if ($changed) { Update-Events }
 }
@@ -1585,18 +2008,27 @@ function Test-RuleBase($start, $rule, [datetime]$d) {
 function Test-RuleDay($start, $rule, [datetime]$d) {
     if (-not (Test-RuleBase $start $rule $d)) { return $false }
     if ($rule['COUNT']) {
+        $cnt = [int]$rule['COUNT']; $int = if ($rule['INTERVAL']) { [int]$rule['INTERVAL'] } else { 1 }
+        switch ($rule['FREQ']) {
+            'DAILY' { return (([int][Math]::Floor(($d.Date - $start.Date).Days / $int) + 1) -le $cnt) }
+            'MONTHLY' { return (([int][Math]::Floor((($d.Year - $start.Year) * 12 + $d.Month - $start.Month) / $int) + 1) -le $cnt) }
+            'YEARLY' { return (([int][Math]::Floor(($d.Year - $start.Year) / $int) + 1) -le $cnt) }
+        }
         $n = 0; $x = $start.Date
-        for ($i = 0; $i -lt 4000 -and $x -le $d.Date; $i++) { if (Test-RuleBase $start $rule $x) { $n++ }; $x = $x.AddDays(1) }
-        return ($n -le [int]$rule['COUNT'])
+        for ($i = 0; $i -lt 4000 -and $x -le $d.Date; $i++) {
+            if (Test-RuleBase $start $rule $x) { $n++; if ($n -gt $cnt) { return $false } }
+            $x = $x.AddDays(1)
+        }
+        return ($x -gt $d.Date -and $n -le $cnt)
     }
     $true
 }
 function Get-IcsEvents([string]$text, [datetime]$from, [int]$days) {
     $res = [System.Collections.Generic.List[object]]::new()
     $lines = ($text -replace "\r?\n[ \t]", '') -split "\r?\n"
-    $ev = $null
+    $ev = $null; $inAlarm = $false
     foreach ($line in $lines) {
-        if ($line -eq 'BEGIN:VEVENT') { $ev = @{ ex = @{} }; continue }
+        if ($line -eq 'BEGIN:VEVENT') { $ev = @{ ex = @{} }; $inAlarm = $false; continue }
         if ($line -eq 'END:VEVENT') {
             if ($ev -and $ev.start -and $ev.summary -and $ev.status -ne 'CANCELLED') {
                 for ($i = 0; $i -lt $days; $i++) {
@@ -1610,9 +2042,12 @@ function Get-IcsEvents([string]$text, [datetime]$from, [int]$days) {
                     if ($hit) { $res.Add([pscustomobject]@{ Date = $d; Time = $(if ($ev.start.AllDay) { $null } else { $ev.start.Dt.TimeOfDay }); Text = $ev.summary }) }
                 }
             }
-            $ev = $null; continue
+            $ev = $null; $inAlarm = $false; continue
         }
         if (-not $ev) { continue }
+        if ($line -eq 'BEGIN:VALARM') { $inAlarm = $true; continue }
+        if ($line -eq 'END:VALARM') { $inAlarm = $false; continue }
+        if ($inAlarm) { continue }
         $m = [regex]::Match($line, '^([^:;]+)((?:;[^:]*)?):(.*)$')
         if (-not $m.Success) { continue }
         $name = $m.Groups[1].Value.ToUpper(); $pr = $m.Groups[2].Value; $val = $m.Groups[3].Value
@@ -1633,17 +2068,20 @@ function Get-TxtEvents([string]$text, [datetime]$from, [int]$days) {
     foreach ($raw in $text -split "\r?\n") {
         $line = ($raw -replace '^\s*#.*$', '').Trim(); if (-not $line) { continue }
         $time = $null; $txt = $null; $match = $null
-        if ($line -match '^(?:(\d{4})-)?(\d{2})-(\d{2})(?:\s+(\d{1,2}:\d{2}))?\s+(.+)$') {
-            $y = $Matches[1]; $mo = [int]$Matches[2]; $dd = [int]$Matches[3]; $tm = $Matches[4]; $txt = $Matches[5]
-            if ($tm) { $time = [TimeSpan]::Parse($tm) }
-            $match = { param($d) $d.Month -eq $mo -and $d.Day -eq $dd -and (-not $y -or $d.Year -eq [int]$y) }.GetNewClosure()
+        try {
+            if ($line -match '^(?:(\d{4})-)?(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}:\d{2}))?\s+(.+)$') {
+                $y = $Matches[1]; $mo = [int]$Matches[2]; $dd = [int]$Matches[3]; $tm = $Matches[4]; $txt = $Matches[5]
+                if ($tm) { $time = [TimeSpan]::Parse($tm) }
+                $match = { param($d) $d.Month -eq $mo -and $d.Day -eq $dd -and (-not $y -or $d.Year -eq [int]$y) }.GetNewClosure()
+            }
+            elseif ($line -match '^(Пн|Вт|Ср|Чт|Пт|Сб|Нд|Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(?:(\d{1,2}:\d{2})\s+)?(.+)$') {
+                $dow = $wd[$Matches[1]]; $tm = $Matches[2]; $txt = $Matches[3]
+                if ($tm) { $time = [TimeSpan]::Parse($tm) }
+                $match = { param($d) [int]$d.DayOfWeek -eq $dow }.GetNewClosure()
+            }
+            else { continue }
         }
-        elseif ($line -match '^(Пн|Вт|Ср|Чт|Пт|Сб|Нд|Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(?:(\d{1,2}:\d{2})\s+)?(.+)$') {
-            $dow = $wd[$Matches[1]]; $tm = $Matches[2]; $txt = $Matches[3]
-            if ($tm) { $time = [TimeSpan]::Parse($tm) }
-            $match = { param($d) [int]$d.DayOfWeek -eq $dow }.GetNewClosure()
-        }
-        else { continue }
+        catch { continue }
         for ($i = 0; $i -lt $days; $i++) {
             $d = $from.Date.AddDays($i)
             if (& $match $d) { $res.Add([pscustomobject]@{ Date = $d; Time = $time; Text = $txt }) }
@@ -1716,13 +2154,15 @@ function Get-DiskInstance([string]$letter) {
 function Update-DiskRates {
     foreach ($k in @($script:diskPc.Keys)) { try { $script:diskRate[$k] = [double]$script:diskPc[$k].NextValue() } catch { $script:diskRate[$k] = 0.0 } }
 }
-function Format-Rate([double]$b) {
+function Format-DiskRate([double]$b) {
     if ($b -ge 1MB) { '{0:0.0} МБ/с' -f ($b / 1MB) } elseif ($b -ge 1KB) { '{0:0} КБ/с' -f ($b / 1KB) } else { '0 КБ/с' }
 }
+$script:ledSw = [System.Diagnostics.Stopwatch]::StartNew()
 $ledTimer = [System.Windows.Threading.DispatcherTimer]::new()
 $ledTimer.Interval = [TimeSpan]::FromMilliseconds(50)
 $ledTimer.Add_Tick({
-        $sec = [Environment]::TickCount64 / 1000.0
+        if (-not (Test-Show 'drives') -or $script:leds.Count -eq 0) { return }
+        $sec = $script:ledSw.Elapsed.TotalSeconds
         foreach ($l in $script:leds) {
             $kb = [double]$script:diskRate[$l.inst] / 1024
             $on = $false
@@ -1733,7 +2173,7 @@ $ledTimer.Add_Tick({
             if ($on -ne $l.on) {
                 $l.on = $on
                 $l.el.Fill = $(if ($on) { $script:ledOn } else { $script:ledOff }); $l.el.Stroke = $(if ($on) { $script:ledRingOn } else { $script:ledRingOff })
-                $l.el.ToolTip = 'Активність: ' + (Format-Rate ([double]$script:diskRate[$l.inst]))
+                $l.el.ToolTip = 'Активність: ' + (Format-DiskRate ([double]$script:diskRate[$l.inst]))
             }
         }
     })
@@ -1794,7 +2234,7 @@ function Read-LightChannel([string]$html) {
     foreach ($m in [regex]::Matches($html, '(?s)<div class="tgme_widget_message_text[^>]*>(.*?)</div>')) {
         $tx = [System.Net.WebUtility]::HtmlDecode(([regex]::Replace($m.Groups[1].Value, '<[^>]+>', ' ') -replace '\s+', ' ').Trim())
         # формати каналів: "🔴 08:11 Світло зникло / 🟢 01:30 Світло з'явилося" і "⚡️ 2026.12.13 08:12:02 🪫 Світло вимкнулось / 🔋 Увімкнулось світло"
-        $st = if ($tx -match '(?i)світло\s+(зникло|вимкнулось|відключилось)|^\s*\uD83D\uDD34') { 'off' } elseif ($tx -match '(?i)увімкнулось\s+світло|світло\s+(з.явилося|увімкнулось|повернулось)|^\s*\uD83D\uDFE2') { 'on' } else { $null }
+        $st = if ($tx -match '(?i)світло\s+(зникло|вимкнул(?:ось|ося|и)|відключил(?:ось|ося|и))|^\s*\uD83D\uDD34') { 'off' } elseif ($tx -match '(?i)увімкнул(?:ось|ося|и)\s+світло|світло\s+(з.явилос[яь]|увімкнул(?:ось|ося|и)|повернул(?:ось|ося|и))|^\s*\uD83D\uDFE2') { 'on' } else { $null }
         if ($st -and $tx -match '(\d{1,2}:\d{2})') { $last = @{ state = $st; since = $Matches[1] } }
     }
     if ($last) { $script:lightReal = $last }
@@ -1811,7 +2251,7 @@ function Update-Light {
     $rn = $script:regionNames[[string]$cfg.lightRegion]; if (-not $rn) { $rn = [string]$cfg.lightRegion }
     $who = "$($cfg.lightQueue) · $rn"
     $real = $script:lightReal
-    $stText = @{ on = 'Світло є'; off = 'Світла немає'; mb = 'Можливе відключення' }
+    $stText = @{ on = 'Світло є'; off = 'Світла немає'; mb = 'Можливе відключення'; na = 'Немає даних' }
     if (-not $today) {
         foreach ($sg in $script:lightSegs) { $sg.Fill = Br $lightColor.na; $sg.Opacity = 1 }
         Set-CardWarn $LightCard $(if ($real -and $real.state -eq 'off') { 2 } elseif ($real -and $real.state -eq 'mb') { 1 } else { 0 })
@@ -1844,7 +2284,7 @@ function Update-Light {
             if ($endI -lt 0) { $big = 'до кінця доби'; $small = 'далі за графіком' }
         }
     }
-    else { for ($i = $idx + 1; $i -lt $all.Count; $i++) { if ($all[$i] -ne 'mb') { $endI = $i; break } } }
+    else { for ($i = $idx + 1; $i -lt $all.Count; $i++) { if ($all[$i] -ne 'mb') { $endI = $i; break } }; if ($endI -lt 0 -and $es -eq 'mb') { $big = 'до кінця доби'; $small = 'далі за графіком' } }
     if ($endI -ge 0) {
         $at = $d0.AddMinutes(30 * $endI); $mins = ($at - $now).TotalMinutes
         $sp = Format-Span $mins; if (-not $sp) { $sp = $(if ($mins -lt 1) { 'менше хвилини' } else { '' }) }
@@ -1857,7 +2297,8 @@ function Update-Light {
     $LightBig.Text = $big; $LightBig.Foreground = Br '#F2F5F8'; $LightNext.Text = $small
     $LightInfo.Text = "$who" + $(if ($real) { ' · стан із каналу' } else { ' · за графіком' }) + $batNote
     for ($i = 0; $i -lt 48; $i++) { $sg = $script:lightSegs[$i]; $sg.Fill = Br $lightColor[$today[$i]]; $sg.Opacity = $(if ($i -lt $idx) { 0.4 } else { 1 }) }
-}function Start-LightChannelFetch {
+}
+function Start-LightChannelFetch {
     $script:lightChAt = (Get-Date).AddSeconds([Math]::Max(20, [int]$cfg.lightChannelSeconds))
     if (-not [string]$cfg.lightChannel -or $script:lightChJob) { return }
     $script:lightChJob = Start-ThreadJob -ArgumentList ("https://t.me/s/" + [string]$cfg.lightChannel) -ScriptBlock { param($u) $r = Invoke-WebRequest $u -TimeoutSec 20 -UseBasicParsing; if ($r.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($r.Content) } else { [string]$r.Content } }
@@ -1869,7 +2310,7 @@ function Start-LightFetch {
     $script:lightJob = Start-ThreadJob -ArgumentList $url -ScriptBlock { param($u) $r = Invoke-WebRequest $u -TimeoutSec 20 -UseBasicParsing; if ($r.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($r.Content) } else { [string]$r.Content } }
 }
 function Receive-LightChannel {
-    $jb = $script:lightChJob; if (-not $jb -or $jb.State -eq 'Running') { return }
+    $jb = $script:lightChJob; if (-not $jb -or $jb.State -in 'NotStarted', 'Running') { return }
     $script:lightChJob = $null
     try {
         if ($jb.State -eq 'Completed') { $h = (Receive-Job $jb) -join ''; Read-LightChannel $h; if ($script:lightReal) { ($script:lightReal | ConvertTo-Json -Compress) | Set-Content $lightRealCache -Encoding utf8 }; Update-Light }
@@ -1879,7 +2320,7 @@ function Receive-LightChannel {
     finally { Remove-Job $jb -Force -ErrorAction SilentlyContinue }
 }
 function Receive-LightFetch {
-    $jb = $script:lightJob; if (-not $jb -or $jb.State -eq 'Running') { return }
+    $jb = $script:lightJob; if (-not $jb -or $jb.State -in 'NotStarted', 'Running') { return }
     $script:lightJob = $null
     try {
         if ($jb.State -eq 'Completed') {
@@ -1905,7 +2346,7 @@ $timer.Add_Tick({
             $rotM.Angle = ($now.Minute + $now.Second / 60) * 6
             $rotH.Angle = (($now.Hour % 12) + $now.Minute / 60) * 30
             $script:tick++
-            Update-DiskRates
+            if (Test-Show 'drives') { Update-DiskRates }
             Receive-EventFetch
             if ($now -ge $script:evNext) { Start-EventFetch }
             elseif ($script:tick % 60 -eq 0) { Update-Events }
@@ -1929,8 +2370,8 @@ $timer.Add_Tick({
                 # страховка: віджет має лежати під усіма вікнами; опускаємо лише якщо під ним справді є видиме вікно
                 if (-not $cfg.pinToDesktop -and $script:hwnd -and -not $script:deskUp) { foreach ($zh in @($script:hwnd) + @($script:mirrorHandles)) { if ([DW]::HasVisibleBelow($zh)) { [void][DW]::SetWindowPos($zh, [IntPtr]1, 0, 0, 0, 0, 0x13) } } }
             }
-            if ($script:tick % 5 -eq 0) { Update-Drives }
-            if ($now -ge $script:wxNext -and (Test-Show 'weather')) { Update-Weather }
+            if ($script:tick % 5 -eq 0 -and (Test-Show 'drives')) { Update-Drives }
+            if (Test-Show 'weather') { Receive-WeatherFetch; if ($now -ge $script:wxNext) { Start-WeatherFetch } }
             Update-ExtraTick $now
         }
         catch { Log "tick: $($_.Exception.Message)" }
@@ -1990,7 +2431,8 @@ function Update-Mirrors {
             $mw.Show()
             $h = [System.Windows.Interop.WindowInteropHelper]::new($mw).Handle
             [void][DW]::SetWindowLong($h, -20, ([DW]::GetWindowLong($h, -20) -bor 0x80 -bor 0x08000000))
-            [void][DW]::SetWindowPos($h, [IntPtr]1, $x, $y, $wpx, $hpx, 0x10)
+            $za = $(if ($script:deskUp) { [IntPtr](-1) } else { [IntPtr]1 })
+            [void][DW]::SetWindowPos($h, $za, $x, $y, $wpx, $hpx, 0x10)
             $mw.Tag = $h
             $mw.add_MouseLeftButtonDown({ param($s, $e)
                     $tg = Get-MirrorTarget $s $e
@@ -2054,7 +2496,8 @@ function Get-ColNat($panel) {
         $sum += $h; $last = @($c, $h)
     }
     @($sum, $last)
-}function Update-ColFill {
+}
+function Update-ColFill {
     if ($isH) { return $false }
     $changed = $false
     $a = Get-ColNat $Stack; $b = Get-ColNat $Stack2
@@ -2068,30 +2511,48 @@ function Get-ColNat($panel) {
             if ([Math]::Abs($c.MinHeight - $want) -gt 0.5) { $c.MinHeight = $want; $changed = $true }
         }
     }
-        $changed
+    $changed
 }
 function Update-Fit {
-    if ($isH -or -not $script:hwnd) { return }
-    foreach ($c in $Stack2.Children) { $c.MinHeight = 0 }
-    foreach ($c in $Stack.Children) { $c.MinHeight = 0 }
-    $script:inFit = $true   # зміни розміру, які викликає сама підгонка, не повинні запускати її знову
+    if (-not $script:hwnd) { return }
     $dpi = [VisualTreeHelper]::GetDpi($win).DpiScaleX
     $wa = [System.Windows.Forms.Screen]::FromHandle($script:hwnd).WorkingArea
-    $RootPanel.LayoutTransform = [Transform]::Identity
-    $win.Width = Get-WinWidth; $win.UpdateLayout()
-    $script:fitH = $RootPanel.ActualHeight
-    $hpx = [int]($win.ActualHeight * $dpi)
-    $availH = $wa.Bottom - [int]($win.Top * $dpi) - [int](14 * $dpi)
-    if ($hpx -gt $availH -and $availH -gt 300) {
-        $sc = $availH / $hpx
-        $RootPanel.LayoutTransform = [ScaleTransform]::new($sc, $sc)
-        $win.Width = $win.Width * $sc; $win.UpdateLayout()
-        $script:fitH = $RootPanel.ActualHeight   # висота ПІСЛЯ масштабу, інакше SizeChanged зациклює підгонку
-        Log "refit: scale=$([Math]::Round($sc,2))"
+    if ($isH) {
+        if ([int]$cfg.columns -le 0) {
+            $uMax = 1
+            foreach ($pn in $Stack, $Stack2) { $u = 0; foreach ($c in $pn.Children) { if ($c.Visibility -eq 'Visible') { $u += $(if ($c.Width -gt [double]$cfg.width + 1) { 2 } else { 1 }) } }; if ($u -gt $uMax) { $uMax = $u } }
+            $script:cols = $uMax
+            $Stack.Width = $script:cols * ([double]$cfg.width + 8); $Stack2.Width = $Stack.Width; $win.Width = Get-WinWidth; $win.UpdateLayout()
+        }
+        $wpx = [int]($win.ActualWidth * $dpi); $hpx = [int]($win.ActualHeight * $dpi)
+        $x = [int][Math]::Max($wa.Left, [Math]::Min([int]($win.Left * $dpi), $wa.Right - $wpx))
+        $y = [int][Math]::Max($wa.Top, [Math]::Min([int]($win.Top * $dpi), $wa.Bottom - $hpx))
+        if ($x -ne [int]($win.Left * $dpi) -or $y -ne [int]($win.Top * $dpi)) { [void][DW]::SetWindowPos($script:hwnd, [IntPtr]::Zero, $x, $y, 0, 0, 0x15) }
+        return
     }
-    $script:fitH = $RootPanel.ActualHeight
-    $script:inFit = $false
-    [void](Update-ColFill)
+    $script:inFit = $true; $script:fillBusy = $true   # зміни розміру, які викликає сама підгонка, не повинні запускати її й дублікати повторно
+    try {
+        foreach ($c in $Stack2.Children) { $c.MinHeight = 0 }
+        foreach ($c in $Stack.Children) { $c.MinHeight = 0 }
+        $RootPanel.LayoutTransform = [Transform]::Identity
+        $win.Width = Get-WinWidth; $win.UpdateLayout()
+        $hpx = [int]($win.ActualHeight * $dpi)
+        $availH = $wa.Bottom - [int]($win.Top * $dpi) - [int](14 * $dpi)
+        if ($hpx -gt $availH -and $availH -gt 300) {
+            $sc = $availH / $hpx
+            $RootPanel.LayoutTransform = [ScaleTransform]::new($sc, $sc)
+            $win.Width = $win.Width * $sc; $win.UpdateLayout()
+            Log "refit: scale=$([Math]::Round($sc,2))"
+        }
+        [void](Update-ColFill)
+        $win.UpdateLayout()
+        $script:fitH = $RootPanel.ActualHeight
+        $wpx = [int]($win.ActualWidth * $dpi); $hpx = [int]($win.ActualHeight * $dpi)
+        $x = [int][Math]::Max($wa.Left, [Math]::Min([int]($win.Left * $dpi), $wa.Right - $wpx))
+        $y = [int][Math]::Max($wa.Top, [Math]::Min([int]($win.Top * $dpi), $wa.Bottom - $hpx))
+        if ($x -ne [int]($win.Left * $dpi) -or $y -ne [int]($win.Top * $dpi)) { [void][DW]::SetWindowPos($script:hwnd, [IntPtr]::Zero, $x, $y, 0, 0, 0x15) }
+    }
+    finally { $script:inFit = $false; $script:fillBusy = $false }
 }
 # висота вмісту змінилась (диски, події, віджети, підключили флешку...) - підганяємо масштаб заново
 $script:fitH = 0
@@ -2150,8 +2611,9 @@ $win.Add_ContentRendered({
     })
 
 # ---------- перетягування мишею з прилипанням до сітки і країв екрана ----------
-$script:drag = $null
+$script:drag = $null; $script:wasDrag = $false
 function Start-Drag($src, [IntPtr]$hw) {
+    $script:wasDrag = $false
     if ([bool]$cfg.locked) { return }
     try {
         $dpi = [VisualTreeHelper]::GetDpi($win).DpiScaleX
@@ -2188,6 +2650,8 @@ function End-Drag {
     if (-not $script:drag) { return }
     try {
         $d = $script:drag; $script:drag = $null; $d.src.ReleaseMouseCapture()
+        $cp = [System.Windows.Forms.Cursor]::Position
+        $script:wasDrag = ([Math]::Abs($cp.X - $d.cx) -gt 4 -or [Math]::Abs($cp.Y - $d.cy) -gt 4)
         Log "drag$(if ($d.mirror) { '(mirror)' }) start=($($d.x),$($d.y)) end=($($d.nx),$($d.ny)) screen=$($d.scr)"
         # дублікат перетягнули: справжнє вікно їде на те саме місце
         if ($d.mirror) { [void][DW]::SetWindowPos($script:hwnd, [IntPtr]::Zero, $d.nx, $d.ny, 0, 0, 0x15) }
@@ -2195,14 +2659,16 @@ function End-Drag {
         $cfg['left'] = [int][Math]::Round(($d.nx - $d.wa.Left) / $d.dpi)
         $cfg['top'] = [int][Math]::Round(($d.ny - $d.wa.Top) / $d.dpi)
         Save-Cfg
-        if (-not $cfg.pinToDesktop) { [void][DW]::SetWindowPos($script:hwnd, [IntPtr]1, 0, 0, 0, 0, 0x13) }
+        if (-not $cfg.pinToDesktop) { $za = $(if ($script:deskUp) { [IntPtr](-1) } else { [IntPtr]1 }); [void][DW]::SetWindowPos($script:hwnd, $za, 0, 0, 0, 0, 0x13) }
         if ($d.mirror) { [void]$win.Dispatcher.BeginInvoke([Action] { Update-Mirrors }) } else { Update-Mirrors }
     }
     catch { Log "dragend: $($_.Exception.Message)" }
 }
 $win.Add_MouseLeftButtonDown({ Start-Drag $win $script:hwnd })
 $win.Add_MouseMove({ Move-Drag })
-$win.Add_MouseLeftButtonUp({ End-Drag })# ---------- режим редагування: перетягування карток мишею ----------
+$win.Add_MouseLeftButtonUp({ End-Drag })
+
+# ---------- режим редагування: перетягування карток мишею ----------
 # Вмикається в меню «Вигляд» > «Перетягувати картки». Дублікати на інших моніторах на цей час закриваються;
 # тягни картку на іншу: синя половинка показує, куди вона стане (до / після). Кинути в порожню колонку - у кінець.
 # Само вимикається через 2 хв без дій.
@@ -2260,7 +2726,11 @@ function Complete-CardDrop($t) {
     Set-CardOrder; $win.UpdateLayout(); Update-Fit; Update-OrdMenu $null
 }
 function Set-EditMode([bool]$on) {
-    $script:editMode = $on; $script:cdrag = $null
+    if ($script:cdrag) {
+        try { Clear-DropHl; $script:cdrag.src.ReleaseMouseCapture() } catch { }
+        $script:cdrag = $null
+    }
+    $script:editMode = $on
     $script:editUntil = (Get-Date).AddMinutes(2)
     foreach ($k in $script:cardMap.Keys) { $c = $script:cardMap[$k][1]; $c.Opacity = 1; Set-CardWarn $c ([int]$script:warnWant[$c]) }
     Update-Mirrors
@@ -2309,9 +2779,20 @@ $menu.Items.Add('Оновити все').add_Click({
         Log 'refresh all'
     }) | Out-Null
 $cfgItem = [System.Windows.Forms.ToolStripMenuItem]::new('Відкрити config.json'); $cfgItem.add_Click({ Start-Process notepad.exe $cfgPath })
+$script:restarting = $false
 function Restart-Widget {
-    $script:mutex.ReleaseMutex(); $ni.Visible = $false
-    Start-Process (Get-Process -Id $PID).Path -ArgumentList '-STA', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`""
+    if ($script:restarting) { return }
+    $script:restarting = $true
+    Stop-MediaHelper
+    try { $script:mutex.ReleaseMutex() } catch { }
+    $ni.Visible = $false
+    $vbs = Join-Path $root 'DesktopWidget.vbs'
+    if (Test-Path -LiteralPath $vbs) { Start-Process (Join-Path $env:SystemRoot 'System32\wscript.exe') -ArgumentList "`"$vbs`"" }
+    else {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path, "-STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`"")
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $pr = [System.Diagnostics.Process]::Start($psi); if ($pr) { $pr.Dispose() }
+    }
     [Application]::Current.Shutdown()
 }
 $script:allScr = @([System.Windows.Forms.Screen]::AllScreens)
@@ -2365,9 +2846,24 @@ $showHandler = { param($s, $e)
     $k = [string]$s.Tag
     $sh = [ordered]@{}; foreach ($kk in $script:cardMap.Keys) { $sh[$kk] = (Test-Show $kk) }
     $sh[$k] = [bool]$s.Checked; $cfg['show'] = $sh; Save-Cfg
-    $script:cardMap[$k][1].Visibility = $(if ($s.Checked) { 'Visible' } else { 'Collapsed' })
-    if ($s.Checked) {
-        switch ($k) { 'weather' { $script:wxNext = Get-Date } 'light' { $script:lightFetchAt = Get-Date; Update-Light } 'battery' { Update-Battery } 'gauges' { Update-Stats } }
+    $isDyn = ($k -in 'media', 'tv') -or $script:phones.Contains($k)
+    if (-not $s.Checked) {
+        $script:cardMap[$k][1].Visibility = 'Collapsed'
+        if ($k -eq 'media') { Stop-MediaHelper }
+    }
+    else {
+        if (-not $isDyn) { $script:cardMap[$k][1].Visibility = 'Visible' }
+        switch ($k) {
+            'weather' { $script:wxNext = Get-Date }
+            'light' { $script:lightFetchAt = Get-Date; $script:lightChAt = Get-Date; Update-Light }
+            'battery' { Update-Battery }
+            'gauges' { Update-Stats }
+            'drives' { Update-Drives }
+            'media' { $script:mdStartAt = [datetime]::MinValue; Receive-Media }
+            'net' { Update-Net }
+            'moon' { Update-Moon }
+            'procs' { Update-Procs }
+        }
         if ($script:extraNext.ContainsKey($k)) { $script:extraNext[$k] = Get-Date }
     }
     $win.UpdateLayout(); Update-Fit; Update-Mirrors
@@ -2470,18 +2966,21 @@ foreach ($mit in @($viewMenu, $diskMenu, $lockItem, [System.Windows.Forms.ToolSt
 [void]$menu.Items.Insert(1, [System.Windows.Forms.ToolStripSeparator]::new())
 # значки біля карток у меню
 $script:iconMap = @{ clock = '🕒'; light = '💡'; weather = '⛅'; calendar = '📅'; date = '📜'; battery = '🔋'; gauges = '📊'; drives = '💾'
-    alert = '🚨'; air = '🍃'; rates = '💰'; net = '🌐'; moon = '🌙'; phone = '📱'; space = '☀'; procs = '⚙'; hist = '🔬'; media = '🎵'; tv = '📺' }
+    alert = '🚨'; air = '🍃'; rates = '💰'; net = '🌐'; moon = '🌙'; phone = '📱'; space = '☀'; procs = '⚙'; hist = '🔬'; media = '🎵'; tv = '📺'; timer = '⏱' }
 function New-MenuIcon([string]$ch) {
     # кольорові значки Twemoji з папки icons (CC-BY 4.0); якщо файлу нема - чорно-біле емодзі через WPF
     $png = Join-Path (Join-Path $PSScriptRoot 'icons') ([char]::ConvertToUtf32($ch, 0).ToString('x') + '.png')
     if (Test-Path -LiteralPath $png) {
+        $ms = $null
         try {
-            $src = [System.Drawing.Bitmap]::new([System.IO.MemoryStream]::new([System.IO.File]::ReadAllBytes($png)))
+            $ms = [System.IO.MemoryStream]::new([System.IO.File]::ReadAllBytes($png))
+            $src = [System.Drawing.Bitmap]::new($ms)
             $dst = [System.Drawing.Bitmap]::new(16, 16); $gr = [System.Drawing.Graphics]::FromImage($dst)
             $gr.InterpolationMode = 'HighQualityBicubic'; $gr.SmoothingMode = 'HighQuality'; $gr.DrawImage($src, 0, 0, 16, 16); $gr.Dispose(); $src.Dispose()
             return $dst
         }
         catch { }
+        finally { if ($ms) { $ms.Dispose() } }
     }
     $tb = [System.Windows.Controls.TextBlock]::new(); $tb.Text = $ch; $tb.FontFamily = [System.Windows.Media.FontFamily]::new('Segoe UI Emoji'); $tb.FontSize = 13
     $tb.Foreground = [Brushes]::Black; $tb.Width = 18; $tb.Height = 18; $tb.TextAlignment = 'Center'
@@ -2522,42 +3021,15 @@ if (Test-Path $wxCache) { try { Show-Weather (Get-Content $wxCache -Raw -Encodin
 $timer.Start()
 $app = [Application]::new()
 $app.ShutdownMode = 'OnExplicitShutdown'
-try { [void]$app.Run($win) } finally { $ni.Visible = $false; $ni.Dispose() }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+try { [void]$app.Run($win) }
+finally {
+    try { $timer.Stop(); $ledTimer.Stop() } catch { }
+    Stop-MediaHelper
+    foreach ($m in @($script:mirrors)) { try { $m.Close() } catch { } }
+    $jobs = @($script:extraJobs.Values) + @($script:evJobs.Values) + @($script:lightJob, $script:lightChJob, $script:wxJob)
+    foreach ($jb in $jobs) { if ($jb) { try { Stop-Job $jb -ErrorAction SilentlyContinue; Remove-Job $jb -Force -ErrorAction SilentlyContinue } catch { } } }
+    foreach ($pc in @($script:netIn) + @($script:netOut) + @($script:diskPc.Values)) { if ($pc) { try { $pc.Dispose() } catch { } } }
+    try { if ($script:pinger) { $script:pinger.Dispose() } } catch { }
+    try { $ni.Visible = $false; $ni.Dispose() } catch { }
+    try { if ($script:mutex) { $script:mutex.Dispose() } } catch { }
+}

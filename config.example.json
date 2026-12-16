@@ -46,11 +46,13 @@
     "hist": true,
     "space": true,
     "media": true,
-    "tv": true
+    "tv": true,
+    "timer": true
   },
   "lightChannelSeconds": 300,
   "alertRegion": "м. Київ",
   "alertSeconds": 60,
+  "alertToken": "",
   "airMinutes": 30,
   "rates": [
     "USD",
@@ -59,6 +61,7 @@
   "ratesMinutes": 60,
   "pingHost": "1.1.1.1",
   "adbPath": "",
+  "scrcpyPath": "",
   "phoneName": "",
   "phoneMinutes": 2,
   "phoneIp": "",
