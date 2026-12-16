@@ -1368,7 +1368,7 @@ if ($script:tvOn) {
 # ---------------- таймер / Pomodoro (5 / 15 / 25 хв, +5, колесо миші ±1 хв) ----------------
 $tmDisp = TB '25:00' 24 'Light' '#8A97A6' 'Center'; $tmDisp.Margin = '0,-2,0,0'; $tmDisp.ToolTip = 'Колесо миші: ±1 хв'
 $tmSub = TB 'Оберіть час' 9 'Normal' '#8FA3B5' 'Center'; $tmSub.Opacity = 0.85
-$tmBar = [Grid]::new(); $tmBar.Height = 3; $tmBar.Margin = '0,4,0,4'; $tmBar.Visibility = 'Collapsed'
+$tmBar = [Grid]::new(); $tmBar.Height = 3; $tmBar.Margin = '0,4,0,4'; $tmBar.Visibility = 'Hidden'
 $tmBarA = [ColumnDefinition]::new(); $tmBarB = [ColumnDefinition]::new(); [void]$tmBar.ColumnDefinitions.Add($tmBarA); [void]$tmBar.ColumnDefinitions.Add($tmBarB)
 $tmTrk = [Border]::new(); $tmTrk.Background = Br '#33FFFFFF'; $tmTrk.CornerRadius = 1.5; [Grid]::SetColumnSpan($tmTrk, 2)
 $tmFill = [Border]::new(); $tmFill.Background = Br '#47A8FF'; $tmFill.CornerRadius = 1.5
@@ -1378,7 +1378,7 @@ function Update-TimerUi {
     $sec = $(if ($script:tmRun -and $script:tmEnd) { [Math]::Max(0, [int][Math]::Ceiling(($script:tmEnd - (Get-Date)).TotalSeconds)) } else { [int]$script:tmRem })
     if (-not $script:tmRun -and $sec -le 0 -and $script:tmAlarm -le 0) {
         $tmDisp.Text = ('{0:00}:00' -f $script:tmPreset); $tmDisp.Foreground = Br '#8A97A6'
-        $tmSub.Text = 'Готовий'; $tmBar.Visibility = 'Collapsed'
+        $tmSub.Text = 'Готовий'; $tmBar.Visibility = 'Hidden'
         $tmPlay.Text = [string][char]0xE768
         Set-CardWarn $script:extraCards['timer'][1] 0
         return
@@ -2534,14 +2534,16 @@ function Update-Fit {
     try {
         foreach ($c in $Stack2.Children) { $c.MinHeight = 0 }
         foreach ($c in $Stack.Children) { $c.MinHeight = 0 }
-        $RootPanel.LayoutTransform = [Transform]::Identity
-        $win.Width = Get-WinWidth; $win.UpdateLayout()
-        $hpx = [int]($win.ActualHeight * $dpi)
+        # поточний масштаб не скидаємо (інакше на мить видно колонку в повний розмір - смикання);
+        # ActualHeight панелі вже без LayoutTransform, тобто це природна висота
+        $old = $RootPanel.LayoutTransform.Value.M11
+        $win.Width = (Get-WinWidth) * $old; $win.UpdateLayout()
+        $hpx = [int]($RootPanel.ActualHeight * $dpi)
         $availH = $wa.Bottom - [int]($win.Top * $dpi) - [int](14 * $dpi)
-        if ($hpx -gt $availH -and $availH -gt 300) {
-            $sc = $availH / $hpx
-            $RootPanel.LayoutTransform = [ScaleTransform]::new($sc, $sc)
-            $win.Width = $win.Width * $sc; $win.UpdateLayout()
+        $sc = $(if ($hpx -gt $availH -and $availH -gt 300) { $availH / $hpx } else { 1.0 })
+        if ([Math]::Abs($sc - $old) -gt 0.001) {
+            $RootPanel.LayoutTransform = $(if ($sc -lt 1) { [ScaleTransform]::new($sc, $sc) } else { [Transform]::Identity })
+            $win.Width = (Get-WinWidth) * $sc; $win.UpdateLayout()
             Log "refit: scale=$([Math]::Round($sc,2))"
         }
         [void](Update-ColFill)
