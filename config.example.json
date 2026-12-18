@@ -56,7 +56,10 @@
   "airMinutes": 30,
   "rates": [
     "USD",
-    "EUR"
+    "EUR",
+    "XAU",
+    "XAG",
+    "XPT"
   ],
   "ratesMinutes": 60,
   "pingHost": "1.1.1.1",

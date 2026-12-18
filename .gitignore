@@ -9,3 +9,10 @@ last-light.json
 last-light-real.json
 last-phone-port*.txt
 widget-dbg.log
+/DesktopWidget_0.ps1
+/DesktopWidget_1.ps1
+/DesktopWidget_2.ps1
+/ExtraWidgets_.ps1
+
+# Збірка для розповсюдження
+/dist/

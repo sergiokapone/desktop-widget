@@ -2250,7 +2250,7 @@ function Update-Light {
     $batNote = if (-not ($ps.BatteryChargeStatus -band [System.Windows.Forms.BatteryChargeStatus]::NoSystemBattery) -and $ps.PowerLineStatus -eq 'Offline') { ' · ПК на батареї' } else { '' }
     $rn = $script:regionNames[[string]$cfg.lightRegion]; if (-not $rn) { $rn = [string]$cfg.lightRegion }
     $who = "$($cfg.lightQueue) · $rn"
-    $real = $script:lightReal
+    $real = $(if ([string]$cfg.lightChannel) { $script:lightReal } else { $null })   # без каналу («світлобота») лишається лише графік
     $stText = @{ on = 'Світло є'; off = 'Світла немає'; mb = 'Можливе відключення'; na = 'Немає даних' }
     if (-not $today) {
         foreach ($sg in $script:lightSegs) { $sg.Fill = Br $lightColor.na; $sg.Opacity = 1 }
@@ -2332,7 +2332,7 @@ function Receive-LightFetch {
     catch { Log "light fetch: $($_.Exception.Message)"; $script:lightFetchAt = (Get-Date).AddSeconds(60) }
     finally { Remove-Job $jb -Force -ErrorAction SilentlyContinue }
 }
-if ((Test-Show 'light') -and (Test-Path $lightRealCache)) { try { $rr = Get-Content $lightRealCache -Raw -Encoding utf8 | ConvertFrom-Json; $script:lightReal = @{ state = $rr.state; since = $rr.since } } catch {} }
+if ((Test-Show 'light') -and [string]$cfg.lightChannel -and (Test-Path $lightRealCache)) { try { $rr = Get-Content $lightRealCache -Raw -Encoding utf8 | ConvertFrom-Json; $script:lightReal = @{ state = $rr.state; since = $rr.since } } catch {} }
 if ((Test-Show 'light') -and (Test-Path $lightCache)) { if (Read-LightText (Get-Content $lightCache -Raw -Encoding utf8)) { Update-Light } }
 # ---------- таймер ----------
 $script:tick = 0
@@ -2381,7 +2381,8 @@ $timer.Add_Tick({
 # клік по дублікату: знаходимо елемент справжнього віджета під курсором і шлемо йому ту саму подію миші
 function Get-MirrorTarget($mw, $e) {
     try {
-        $pt = $e.GetPosition($mw.Content)    # Rectangle у масштабі 1:1 з $RootPanel, тож точка збігається
+        $pt = $e.GetPosition($mw.Content); $sc = $RootPanel.LayoutTransform.Value.M11    # дублікат у масштабі віджета, а InputHitTest чекає координати до масштабування
+        $pt = [Point]::new($pt.X / $sc, $pt.Y / $sc)
         return $RootPanel.InputHitTest($pt)
     }
     catch { Log "mirror hit: $($_.Exception.Message)"; return $null }
@@ -2424,8 +2425,10 @@ function Update-Mirrors {
             $mw.ShowInTaskbar = $false; $mw.ShowActivated = $false; $mw.ResizeMode = 'NoResize'
             $mw.WindowStartupLocation = 'Manual'; $mw.Left = $x / $dpi; $mw.Top = $y / $dpi
             $mw.Width = $win.ActualWidth; $mw.Height = $win.ActualHeight; $mw.Opacity = $win.Opacity
-            $rect = [System.Windows.Shapes.Rectangle]::new(); $rect.Width = $RootPanel.ActualWidth; $rect.Height = $RootPanel.ActualHeight
-            $rect.HorizontalAlignment = 'Left'; $rect.VerticalAlignment = 'Top'; $rect.LayoutTransform = $RootPanel.LayoutTransform
+            # VisualBrush уже малює з LayoutTransform панелі, тож прямокутник сам не масштабується (інакше подвійне стискання і кліки мимо)
+            $sc = $RootPanel.LayoutTransform.Value.M11
+            $rect = [System.Windows.Shapes.Rectangle]::new(); $rect.Width = $RootPanel.ActualWidth * $sc; $rect.Height = $RootPanel.ActualHeight * $sc
+            $rect.HorizontalAlignment = 'Left'; $rect.VerticalAlignment = 'Top'
             $vb = [VisualBrush]::new($RootPanel); $vb.Stretch = 'None'; $vb.AlignmentX = 'Left'; $vb.AlignmentY = 'Top'
             $rect.Fill = $vb; $mw.Content = $rect
             $mw.Show()
