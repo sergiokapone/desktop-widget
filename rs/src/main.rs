@@ -1,0 +1,1000 @@
+// DesktopWidget (Rust): стовпчик карток на робочому столі. Кадр малюється в пам'яті й виставляється одним UpdateLayeredWindow
+// (без перекомпонування WPF, тож нічого не смикається); дублікат на іншому моніторі - те саме зображення в другому вікні.
+#![windows_subsystem = "windows"]
+
+mod card;
+mod cards;
+mod cfg;
+mod events;
+mod gfx;
+mod shell;
+
+use card::*;
+use chrono::{Local, Timelike};
+use gfx::*;
+use std::cell::RefCell;
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Instant;
+use windows::core::w;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+pub fn wake(h: isize) {
+    unsafe {
+        let _ = PostMessageW(Some(HWND(h as *mut core::ffi::c_void)), WM_APP, WPARAM(0), LPARAM(0));
+    }
+}
+
+struct Placed {
+    idx: usize,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    head_h: f32,
+    content_w: f32,
+    ch: Chrome,
+    title: Option<String>,
+    c_h: f32,
+    left: bool,
+}
+
+struct Drag {
+    cur0: POINT,
+    pos0: (i32, i32),
+    win: usize,
+    moved: bool,
+}
+
+struct CDrag {
+    idx: usize,
+    moved: bool,
+    drop: Option<(usize, bool)>, // картка-ціль, після неї?
+}
+
+struct Mon {
+    wa: RECT,
+    name: String,
+    primary: bool,
+}
+
+struct App {
+    env: Env,
+    cards: Vec<Box<dyn Card>>,
+    order: Vec<(usize, bool)>, // (картка, ліва колонка?)
+    rx: Receiver<Msg>,
+    cv: Cv,
+    dpi: f32,
+    fit: f32,
+    wins: Vec<HWND>, // [0] - головне, далі дублікати
+    mons: Vec<Mon>,
+    main_mon: usize,
+    anchor: (i32, i32), // позиція головного вікна (px)
+    memdc: HDC,
+    bmp: HBITMAP,
+    bits: *mut u8,
+    wpx: i32,
+    hpx: i32,
+    placed: Vec<Placed>,
+    hover: Option<(usize, i32)>,
+    last_sec: u32,
+    frames: u64,
+    born: Instant,
+    top: bool,
+    stamp: Option<std::time::SystemTime>,
+    edit: bool,
+    edit_until: Instant,
+    drag: Option<Drag>,
+    cdrag: Option<CDrag>,
+    desk_up: bool,
+    pinned: bool,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+unsafe extern "system" fn mon_cb(hm: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> windows::core::BOOL {
+    let v = &mut *(lp.0 as *mut Vec<Mon>);
+    let mut mi = MONITORINFOEXW::default();
+    mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if GetMonitorInfoW(hm, &mut mi as *mut _ as *mut MONITORINFO).as_bool() {
+        let n = String::from_utf16_lossy(&mi.szDevice).trim_end_matches('\0').to_string();
+        v.push(Mon { wa: mi.monitorInfo.rcWork, name: n, primary: mi.monitorInfo.dwFlags & 1 != 0 });
+    }
+    windows::core::BOOL(1)
+}
+
+impl App {
+    fn visible(&self, i: usize) -> bool {
+        let c = &self.cards[i];
+        c.visible() && self.env.cfg.show(&c.key())
+    }
+
+    /// Розкладка двох колонок (логічні координати): повертає розміщення карток і розмір вікна
+    fn layout(&mut self) -> (Vec<Placed>, f32, f32) {
+        let cw = self.env.cfg.width();
+        let col_w = cw + 8.0;
+        let horiz = self.env.horiz;
+        let mut cols: [Vec<Placed>; 2] = [Vec::new(), Vec::new()]; // 0 = ліва, 1 = права
+        self.cv.dry = true;
+        self.cv.fill_h = 0.0;
+        let order = self.order.clone();
+        for (idx, left) in order {
+            if !self.visible(idx) {
+                continue;
+            }
+            let ch = self.cards[idx].chrome();
+            let title = self.cards[idx].title();
+            let pad = ch.pad;
+            let card_w = if horiz && self.cards[idx].wide(&self.env) { 2.0 * cw + 8.0 } else { cw };
+            let content_w = card_w - 2.0 * ch.border - pad[0] - pad[2];
+            self.cv.card = idx;
+            let c_h = self.cards[idx].content(&mut self.cv, content_w, &self.env);
+            let head_h = match &title {
+                Some(_) => self.cv.line_h(&T::new(9.5).semi()) + 3.0,
+                None => 0.0,
+            };
+            let h = (c_h + head_h + pad[1] + pad[3] + 2.0 * ch.border).round();
+            cols[if left { 0 } else { 1 }].push(Placed { idx, x: 0.0, y: 0.0, w: card_w, h, head_h, content_w, ch, title, c_h, left });
+        }
+        self.cv.dry = false;
+        if horiz {
+            // два ряди (WrapPanel): основні картки зверху, додаткові знизу; ширина ряду в «одиницях» картки, широкі займають дві
+            let units = |p: &Placed| if p.w > cw + 1.0 { 2 } else { 1 };
+            let ncols = match self.env.cfg.i("columns", 0) {
+                n if n > 0 => n as usize,
+                _ => cols.iter().map(|r| r.iter().map(units).sum::<usize>()).max().unwrap_or(1).max(1),
+            };
+            let row_w = ncols as f32 * col_w;
+            let mut y = 0.0;
+            let mut all = Vec::new();
+            for k in [1usize, 0usize] {
+                let row = std::mem::take(&mut cols[k]);
+                let mut line: Vec<Placed> = Vec::new();
+                let mut x = 0.0;
+                let mut flush = |line: &mut Vec<Placed>, y: &mut f32, all: &mut Vec<Placed>| {
+                    if line.is_empty() {
+                        return;
+                    }
+                    let lh = line.iter().fold(0.0f32, |a, p| a.max(p.h));
+                    for mut p in line.drain(..) {
+                        p.y = *y;
+                        p.h = lh;
+                        all.push(p);
+                    }
+                    *y += lh + 6.0;
+                };
+                for mut p in row {
+                    let slot = units(&p) as f32 * col_w;
+                    if x + slot > row_w + 0.5 && !line.is_empty() {
+                        flush(&mut line, &mut y, &mut all);
+                        x = 0.0;
+                    }
+                    p.x = x;
+                    x += slot;
+                    line.push(p);
+                }
+                flush(&mut line, &mut y, &mut all);
+            }
+            return (all, row_w, y.max(10.0));
+        }
+        let mut x = 0.0;
+        let mut heights = [0.0f32; 2];
+        let mut ncols = 0;
+        for k in 0..2 {
+            if cols[k].is_empty() {
+                continue;
+            }
+            let mut y = 0.0;
+            for p in cols[k].iter_mut() {
+                p.x = x;
+                p.y = y;
+                y += p.h + 6.0;
+            }
+            heights[k] = y;
+            x += col_w;
+            ncols += 1;
+        }
+        // коротша колонка добирає висоти: її остання картка розтягується до низу
+        let hmax = heights[0].max(heights[1]);
+        if ncols > 1 {
+            for k in 0..2 {
+                if !cols[k].is_empty() && hmax - heights[k] > 1.0 {
+                    if let Some(l) = cols[k].last_mut() {
+                        l.h += hmax - heights[k];
+                    }
+                }
+            }
+        }
+        let mut all = Vec::new();
+        for c in cols {
+            all.extend(c);
+        }
+        (all, ncols.max(1) as f32 * col_w, hmax.max(10.0))
+    }
+
+    fn win_pos(&self, i: usize, wpx: i32, hpx: i32) -> (i32, i32) {
+        if i == 0 {
+            return self.anchor;
+        }
+        let m = &self.mons[self.main_mon];
+        let (relx, rely) = (self.anchor.0 - m.wa.left, self.anchor.1 - m.wa.top);
+        let wa = self.mons.iter().enumerate().filter(|(j, _)| *j != self.main_mon).map(|(_, m)| m.wa).nth(i - 1).unwrap();
+        ((wa.left + relx).clamp(wa.left, (wa.right - wpx).max(wa.left)), (wa.top + rely).clamp(wa.top, (wa.bottom - hpx).max(wa.top)))
+    }
+
+    fn ensure_surface(&mut self, wpx: i32, hpx: i32) {
+        if wpx == self.wpx && hpx == self.hpx && !self.bits.is_null() {
+            return;
+        }
+        // зміна розміру: прилипле до правого/нижнього краю лишається прилиплим, і вікно не виходить за межі екрана
+        {
+            let wa = self.mons[self.main_mon].wa;
+            let tol = (12.0 * self.dpi) as i32;
+            if self.wpx > 0 {
+                if self.anchor.0 + self.wpx >= wa.right - tol {
+                    self.anchor.0 = wa.right - wpx;
+                }
+                if self.anchor.1 + self.hpx >= wa.bottom - tol {
+                    self.anchor.1 = wa.bottom - hpx;
+                }
+            }
+            self.anchor.0 = self.anchor.0.min(wa.right - wpx).max(wa.left);
+            self.anchor.1 = self.anchor.1.min(wa.bottom - hpx).max(wa.top);
+        }
+        unsafe {
+            let screen = GetDC(None);
+            let mut bi = BITMAPINFO::default();
+            bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            bi.bmiHeader.biWidth = wpx;
+            bi.bmiHeader.biHeight = -hpx;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = BI_RGB.0;
+            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+            let bmp = CreateDIBSection(Some(screen), &bi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+            SelectObject(self.memdc, bmp.into());
+            if !self.bmp.is_invalid() {
+                let _ = DeleteObject(self.bmp.into());
+            }
+            ReleaseDC(None, screen);
+            self.bmp = bmp;
+            self.bits = bits as *mut u8;
+        }
+        self.wpx = wpx;
+        self.hpx = hpx;
+        self.cv.resize(wpx as u32, hpx as u32);
+        for (i, hw) in self.wins.iter().enumerate() {
+            let (x, y) = self.win_pos(i, wpx, hpx);
+            unsafe {
+                let _ = SetWindowPos(*hw, None, x, y, wpx, hpx, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
+
+    fn render(&mut self) {
+        let (placed, wl, hl) = self.layout();
+        // масштаб: DPI системи і підгонка під висоту екрана (кроками по 2 %, без дрібних стрибків)
+        let m = &self.mons[self.main_mon];
+        let avail = (m.wa.bottom - self.anchor.1) as f32 - 14.0 * self.dpi;
+        let need = hl * self.dpi;
+        let ideal = if need > avail && avail > 300.0 && !self.env.horiz { avail / need } else { 1.0 };
+        let cand = if ideal >= 1.0 { 1.0 } else { (ideal * 50.0).floor() / 50.0 };
+        if !(self.fit <= ideal + 0.0005 && (cand - self.fit) < 0.04) {
+            self.fit = cand;
+        }
+        let s = self.dpi * self.fit;
+        let (wpx, hpx) = ((wl * s).ceil() as i32, (hl * s).ceil() as i32);
+        self.ensure_surface(wpx, hpx);
+        self.cv.s = s;
+        self.cv.hover = self.hover;
+        self.cv.clear();
+        for p in &placed {
+            let warn = self.cards[p.idx].warn();
+            if !p.ch.plain {
+                let bg = p.ch.bg.unwrap_or(hex("#C0121C27"));
+                self.cv.ox = 0.0;
+                self.cv.oy = 0.0;
+                self.cv.rect(p.x, p.y, p.w, p.h, 10.0, bg);
+                self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex("#30FFFFFF"), p.ch.border.max(1.0));
+                if warn > 0 {
+                    self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex(if warn >= 2 { "#FF5A4D" } else { "#FFB547" }), 2.0);
+                } else if self.edit {
+                    self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex("#47A8FF"), 2.0);
+                }
+            }
+            let (cx, cy) = (p.x + p.ch.border + p.ch.pad[0], p.y + p.ch.border + p.ch.pad[1]);
+            if let Some(t) = &p.title {
+                self.cv.ox = cx;
+                self.cv.oy = cy;
+                self.cv.text(&T::new(9.5).semi().c("#8FA3B5").trim(), t, 0.0, 0.0, p.content_w);
+            }
+            let inner = p.h - 2.0 * p.ch.border - p.ch.pad[1] - p.ch.pad[3] - p.head_h;
+            let off = if self.cards[p.idx].vcenter() { ((inner - p.c_h) / 2.0).max(0.0) } else { 0.0 };
+            self.cv.fill_h = inner;
+            self.cv.ox = cx;
+            self.cv.oy = cy + p.head_h + off;
+            self.cv.card = p.idx;
+            self.cards[p.idx].content(&mut self.cv, p.content_w, &self.env);
+        }
+        if let Some(cd) = &self.cdrag {
+            if let Some((t, after)) = cd.drop {
+                if let Some(p) = placed.iter().find(|p| p.idx == t) {
+                    self.cv.ox = 0.0;
+                    self.cv.oy = 0.0;
+                    // мітка посередині проміжку між картками (6 px по вертикалі, 8 по горизонталі): м'яке сяйво, лінія й круглі кінці
+                    let (glow, core, dot) = (hex("#4047A8FF"), hex("#47A8FF"), hex("#9AD0FF"));
+                    if self.env.horiz {
+                        let x = (if after { p.x + p.w + 4.0 } else { p.x - 4.0 }).max(2.0);
+                        let (y0, y1) = (p.y + 4.0, p.y + p.h - 4.0);
+                        self.cv.rect(x - 3.5, y0, 7.0, y1 - y0, 3.5, glow);
+                        self.cv.rect(x - 1.5, y0, 3.0, y1 - y0, 1.5, core);
+                        self.cv.circle(x, y0, 3.5, dot);
+                        self.cv.circle(x, y1, 3.5, dot);
+                    } else {
+                        let y = (if after { p.y + p.h + 3.0 } else { p.y - 3.0 }).max(2.0);
+                        let (x0, x1) = (p.x + 6.0, p.x + p.w - 6.0);
+                        self.cv.rect(x0, y - 3.5, x1 - x0, 7.0, 3.5, glow);
+                        self.cv.rect(x0, y - 1.5, x1 - x0, 3.0, 1.5, core);
+                        self.cv.circle(x0, y, 3.5, dot);
+                        self.cv.circle(x1, y, 3.5, dot);
+                    }
+                }
+            }
+        }
+        self.placed = placed;
+        unsafe { self.present() };
+    }
+
+    unsafe fn present(&mut self) {
+        let src = self.cv.pm.data();
+        let dst = std::slice::from_raw_parts_mut(self.bits, src.len());
+        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            d[0] = s[2];
+            d[1] = s[1];
+            d[2] = s[0];
+            d[3] = s[3];
+        }
+        let size = SIZE { cx: self.wpx, cy: self.hpx };
+        let src_pt = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: (self.env.cfg.f("opacity", 1.0).clamp(0.05, 1.0) * 255.0) as u8, AlphaFormat: AC_SRC_ALPHA as u8 };
+        for (i, hw) in self.wins.iter().enumerate() {
+            let (x, y) = self.win_pos(i, self.wpx, self.hpx);
+            let pt = POINT { x, y };
+            let _ = UpdateLayeredWindow(*hw, None, Some(&pt), Some(&size), Some(self.memdc), Some(&src_pt), COLORREF(0), Some(&blend), ULW_ALPHA);
+        }
+        self.frames += 1;
+    }
+
+    fn hit(&self, lp: LPARAM) -> Option<(usize, i32)> {
+        let x = (lp.0 & 0xFFFF) as i16 as f32;
+        let y = ((lp.0 >> 16) & 0xFFFF) as i16 as f32;
+        self.cv.hits.iter().find(|h| x >= h.x0 && x < h.x1 && y >= h.y0 && y < h.y1).map(|h| (h.card, h.id))
+    }
+
+    fn card_at(&self, x: f32, y: f32) -> Option<usize> {
+        let s = self.cv.s;
+        self.placed.iter().find(|p| x >= p.x * s && x < (p.x + p.w) * s && y >= p.y * s && y < (p.y + p.h) * s).map(|p| p.idx)
+    }
+
+    fn do_tick(&mut self) {
+        self.env.now = Local::now();
+        self.env.tick += 1;
+        for c in self.cards.iter_mut() {
+            c.tick(&mut self.env);
+        }
+        self.housekeeping();
+    }
+
+    fn z(&self, after: HWND) {
+        for hw in &self.wins {
+            unsafe {
+                let _ = SetWindowPos(*hw, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    }
+
+    /// раз на секунду: порядок вікон (Win+D), зміна конфігу, режим редагування, сповіщення
+    fn housekeeping(&mut self) {
+        if !self.top && !self.pinned {
+            let ds = shell::desktop_shown();
+            if ds != self.desk_up {
+                self.desk_up = ds;
+                self.z(if ds { HWND_TOPMOST } else { HWND_BOTTOM });
+            }
+            if self.env.tick % 10 == 0 && !self.desk_up && self.wins.iter().any(|h| shell::has_visible_below(*h)) {
+                self.z(HWND_BOTTOM);
+            }
+        }
+        if self.env.tick % 3 == 0 {
+            let st = shell::cfg_stamp(&self.env);
+            if self.stamp.is_some() && st != self.stamp {
+                self.env.log("config змінено, перезапуск");
+                shell::restart();
+                unsafe { PostQuitMessage(0) };
+            }
+        }
+        if self.edit && Instant::now() > self.edit_until {
+            self.edit = false;
+            self.cdrag = None;
+        }
+        for (t, x) in std::mem::take(&mut self.env.toast) {
+            self.env.log(&format!("toast: {t} - {x}"));
+            shell::balloon(self.wins[0], &t, &x);
+        }
+    }
+
+    fn housekeeping_toasts(&mut self) {
+        for (t, x) in std::mem::take(&mut self.env.toast) {
+            self.env.log(&format!("toast: {t} - {x}"));
+            shell::balloon(self.wins[0], &t, &x);
+        }
+    }
+
+    fn save(&mut self) {
+        shell::save_cfg(&self.env);
+        self.stamp = shell::cfg_stamp(&self.env);
+    }
+
+    fn save_placement(&mut self) {
+        let keys = |left: bool| -> Vec<serde_json::Value> { self.order.iter().filter(|(_, l)| *l == left).map(|(i, _)| serde_json::Value::String(self.cards[*i].key())).collect() };
+        let (r, l) = (keys(false), keys(true));
+        self.env.cfg.v["placement"] = serde_json::json!({ "right": r, "left": l });
+        self.save();
+    }
+
+    fn apply_drop(&mut self) {
+        let Some(cd) = self.cdrag.take() else { return };
+        let (Some((t, after)), true) = (cd.drop, cd.moved) else { return };
+        let Some(pos) = self.order.iter().position(|(i, _)| *i == cd.idx) else { return };
+        let item = self.order.remove(pos);
+        let Some(tp) = self.order.iter().position(|(i, _)| *i == t) else {
+            self.order.insert(pos, item);
+            return;
+        };
+        let left = self.order[tp].1;
+        self.order.insert(if after { tp + 1 } else { tp }, (item.0, left));
+        self.save_placement();
+    }
+
+    fn update_drop(&mut self, lp: LPARAM) {
+        let x = (lp.0 & 0xFFFF) as i16 as f32 / self.cv.s;
+        let y = ((lp.0 >> 16) & 0xFFFF) as i16 as f32 / self.cv.s;
+        let Some(cd) = &self.cdrag else { return };
+        let me = cd.idx;
+        let mut drop = None;
+        if let Some(p) = self.placed.iter().find(|p| p.idx != me && x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h) {
+            drop = Some((p.idx, if self.env.horiz { x > p.x + p.w / 2.0 } else { y > p.y + p.h / 2.0 }));
+        } else if let Some(n) = self.placed.iter().filter(|p| p.idx != me).min_by(|a, b| ((a.x + a.w / 2.0 - x).abs()).partial_cmp(&(b.x + b.w / 2.0 - x).abs()).unwrap()) {
+            // порожнє місце: у кінець найближчої колонки або на найближче місце за висотою
+            let col: Vec<&Placed> = self.placed.iter().filter(|p| p.idx != me && (p.x - n.x).abs() < 1.0).collect();
+            if let Some(last) = col.iter().max_by(|a, b| a.y.partial_cmp(&b.y).unwrap()) {
+                if y > last.y + last.h {
+                    drop = Some((last.idx, true));
+                } else if let Some(first) = col.iter().min_by(|a, b| a.y.partial_cmp(&b.y).unwrap()) {
+                    if y < first.y {
+                        drop = Some((first.idx, false));
+                    }
+                }
+            }
+        }
+        if let Some(cd) = &mut self.cdrag {
+            cd.drop = drop;
+            cd.moved = true;
+        }
+    }
+
+    fn menu_state(&self) -> shell::MenuState {
+        // порядок як на екрані: спершу права колонка (верхній ряд), потім ліва (нижній); назви телефонів - з іменем
+        let mut ord: Vec<(usize, bool)> = self.order.iter().filter(|(_, l)| !*l).copied().collect();
+        ord.extend(self.order.iter().filter(|(_, l)| *l).copied());
+        let keys = ord
+            .iter()
+            .map(|(i, left)| {
+                let c = &self.cards[*i];
+                let k = c.key();
+                let label = if k.starts_with("phone") { c.title().unwrap_or_else(|| shell::card_name(&k)) } else { shell::card_name(&k) };
+                (*i, k.clone(), label, self.env.cfg.show(&k), *left)
+            })
+            .collect();
+        let led = match self.env.cfg.get("diskLeds") {
+            Some(serde_json::Value::Bool(false)) => "off".to_string(),
+            Some(serde_json::Value::String(s)) if s == "removable" || s == "off" => s.clone(),
+            _ => "all".to_string(),
+        };
+        shell::MenuState { only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led }
+    }
+
+    /// true - віджет закривається
+    fn on_menu(&mut self, id: usize) -> bool {
+        use shell::*;
+        match id {
+            0 => {}
+            ID_EDIT => {
+                self.edit = !self.edit;
+                self.edit_until = Instant::now() + std::time::Duration::from_secs(120);
+                self.cdrag = None;
+            }
+            ID_LOCK => {
+                let v = !self.env.cfg.b("locked", false);
+                self.env.cfg.v["locked"] = serde_json::json!(v);
+                self.save();
+            }
+            i if (ID_MON..ID_MON + 10).contains(&i) => {
+                let ord = self.mon_order();
+                if i == ID_MON {
+                    self.env.cfg.v["mirror"] = serde_json::json!(true);
+                } else if let Some(&mi) = ord.get(i - ID_MON - 1) {
+                    self.env.cfg.v["mirror"] = serde_json::json!(false);
+                    self.env.cfg.v["monitor"] = serde_json::json!(self.mons[mi].name.clone());
+                } else {
+                    return false;
+                }
+                self.save();
+                restart();
+                return true;
+            }
+            ID_MIRROR => {
+                let v = !self.env.cfg.b("mirror", false);
+                self.env.cfg.v["mirror"] = serde_json::json!(v);
+                self.save();
+                restart();
+                return true;
+            }
+            ID_AUTOSTART => set_autostart(!autostart_on()),
+            ID_OPENCFG => open_path(&self.env.cfg.path),
+            ID_RESTART => {
+                restart();
+                return true;
+            }
+            ID_EXIT => return true,
+            ID_MODE | 301 => {
+                if (id == 301) != self.env.horiz {
+                    self.switch_layout();
+                    return true;
+                }
+            }
+            i if (ID_SHOW..ID_SHOW + 100).contains(&i) => {
+                if let Some(c) = self.cards.get(i - ID_SHOW) {
+                    let k = c.key();
+                    let on = !self.env.cfg.show(&k);
+                    self.env.cfg.v["show"][&k] = serde_json::json!(on);
+                    self.save();
+                }
+            }
+            ID_LIST | 201 => {
+                self.env.cfg.v["drivesShow"] = serde_json::json!(if id == ID_LIST { "all" } else { "removable" });
+                self.save();
+            }
+            ID_LED..=212 => {
+                self.env.cfg.v["diskLeds"] = serde_json::json!(["all", "removable", "off"][id - ID_LED]);
+                self.save();
+            }
+            _ => {}
+        }
+        self.env.now = Local::now();
+        self.render();
+        false
+    }
+
+    /// позиція запам'ятовується окремо для кожного режиму (layoutPos)
+    fn switch_layout(&mut self) {
+        let (cur, new) = if self.env.horiz { ("horizontal", "vertical") } else { ("vertical", "horizontal") };
+        let mut lp = self.env.cfg.v.get("layoutPos").and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        let v = &self.env.cfg.v;
+        lp.insert(cur.into(), serde_json::json!({ "left": v.get("left").cloned().unwrap_or(serde_json::Value::Null), "top": v.get("top").cloned().unwrap_or(serde_json::Value::Null), "monitor": v.get("monitor").cloned().unwrap_or(serde_json::Value::Null) }));
+        let sv = lp.get(new).cloned();
+        self.env.cfg.v["layout"] = serde_json::json!(new);
+        let obj = self.env.cfg.v.as_object_mut().unwrap();
+        match sv {
+            Some(sv) if !sv["top"].is_null() => {
+                if sv["left"].is_null() {
+                    obj.remove("left");
+                } else {
+                    obj.insert("left".into(), sv["left"].clone());
+                }
+                obj.insert("top".into(), sv["top"].clone());
+                if let Some(m) = sv["monitor"].as_str().filter(|m| !m.is_empty()) {
+                    obj.insert("monitor".into(), serde_json::json!(m));
+                }
+            }
+            _ => {
+                obj.remove("left");
+                obj.insert("top".into(), serde_json::json!(8));
+            }
+        }
+        obj.insert("layoutPos".into(), serde_json::Value::Object(lp));
+        self.save();
+        shell::restart();
+    }
+
+    /// Меню; після перемикання віджета список відкривається знову на тому ж місці, щоб відмітити кілька підряд
+    fn run_menu(&mut self, hwnd: HWND) -> bool {
+        let st = self.menu_state();
+        let (mut id, mut pos) = shell::popup_menu(hwnd, &st);
+        loop {
+            let again = (shell::ID_SHOW..shell::ID_SHOW + 100).contains(&id);
+            if self.on_menu(id) {
+                return true;
+            }
+            if !again {
+                return false;
+            }
+            let mut st = self.menu_state();
+            st.only_shows = true;
+            st.pos = Some(pos);
+            (id, pos) = shell::popup_menu(hwnd, &st);
+        }
+    }
+
+    /// індекси моніторів: основний першим
+    fn mon_order(&self) -> Vec<usize> {
+        let mut o: Vec<usize> = (0..self.mons.len()).filter(|&i| self.mons[i].primary).collect();
+        o.extend((0..self.mons.len()).filter(|&i| !self.mons[i].primary));
+        o
+    }
+
+    fn mon_menu(&self) -> Vec<(String, bool)> {
+        let names = ["Основний", "Другий", "Третій", "Четвертий"];
+        self.mon_order().iter().enumerate().map(|(k, &i)| (names.get(k).map(|s| s.to_string()).unwrap_or(format!("Монітор {}", k + 1)), i == self.main_mon)).collect()
+    }
+
+    fn mon_at(&self, p: POINT) -> usize {
+        self.mons.iter().position(|m| p.x >= m.wa.left && p.x < m.wa.right && p.y >= m.wa.top && p.y < m.wa.bottom).unwrap_or(self.main_mon)
+    }
+
+    fn drag_move(&mut self) {
+        let Some(d) = &self.drag else { return };
+        let mut cur = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut cur);
+        }
+        let (nx, ny) = (d.pos0.0 + cur.x - d.cur0.x, d.pos0.1 + cur.y - d.cur0.y);
+        let moved = d.moved || (cur.x - d.cur0.x).abs() > 3 || (cur.y - d.cur0.y).abs() > 3;
+        let mi = self.mon_at(cur);
+        let wa = self.mons[mi].wa;
+        let (mut rx, mut ry) = ((nx - wa.left) as f64, (ny - wa.top) as f64);
+        let g = self.env.cfg.f("grid", 10.0) * self.dpi as f64;
+        let th = self.env.cfg.f("snap", 12.0) * self.dpi as f64;
+        if g > 0.0 {
+            rx = (rx / g).round() * g;
+            ry = (ry / g).round() * g;
+        }
+        let (ww, wh) = (self.wpx as f64, self.hpx as f64);
+        let (aw, ah) = ((wa.right - wa.left) as f64, (wa.bottom - wa.top) as f64);
+        if th > 0.0 {
+            if rx.abs() < th {
+                rx = 0.0;
+            }
+            if (rx + ww - aw).abs() < th {
+                rx = aw - ww;
+            }
+            if ry.abs() < th {
+                ry = 0.0;
+            }
+            if (ry + wh - ah).abs() < th {
+                ry = ah - wh;
+            }
+        }
+        rx = rx.clamp(0.0, (aw - ww).max(0.0));
+        ry = ry.clamp(0.0, (ah - wh).max(0.0));
+        self.main_mon = mi;
+        self.anchor = (wa.left + rx as i32, wa.top + ry as i32);
+        if let Some(d) = &mut self.drag {
+            d.moved = moved;
+        }
+        unsafe { self.present() };
+    }
+
+    fn drag_end(&mut self) {
+        let Some(d) = self.drag.take() else { return };
+        if !d.moved {
+            return;
+        }
+        let wa = self.mons[self.main_mon].wa;
+        let name = self.mons[self.main_mon].name.clone();
+        self.env.cfg.v["monitor"] = serde_json::json!(name);
+        self.env.cfg.v["left"] = serde_json::json!(((self.anchor.0 - wa.left) as f32 / self.dpi).round() as i64);
+        self.env.cfg.v["top"] = serde_json::json!(((self.anchor.1 - wa.top) as f32 / self.dpi).round() as i64);
+        self.save();
+        self.env.log(&format!("drag end ({},{}) screen={}", self.anchor.0, self.anchor.1, self.env.cfg.s("monitor", "")));
+        if !self.top && !self.pinned {
+            self.z(if self.desk_up { HWND_TOPMOST } else { HWND_BOTTOM });
+        }
+        self.render();
+    }
+
+    fn drain(&mut self) -> bool {
+        let mut any = false;
+        while let Ok(m) = self.rx.try_recv() {
+            let (ck, sub) = m.key.split_once('|').unwrap_or((&m.key, ""));
+            if let Some(c) = self.cards.iter_mut().find(|c| c.key() == ck) {
+                if !m.bin.is_empty() {
+                    c.data_bin(sub, m.bin, &mut self.env);
+                } else {
+                    c.data(sub, m.res, &mut self.env);
+                }
+                any = true;
+            }
+        }
+        any
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let handled = APP.with(|cell| -> Option<LRESULT> {
+        let mut g = cell.try_borrow_mut().ok()?;
+        let app = g.as_mut()?;
+        match msg {
+            WM_TIMER => {
+                let now = Local::now();
+                if now.second() != app.last_sec {
+                    app.last_sec = now.second();
+                    app.do_tick();
+                    app.render();
+                } else if app.cards.iter_mut().fold(false, |a, c| c.dirty() | a) {
+                    app.render();
+                }
+                Some(LRESULT(0))
+            }
+            WM_APP => {
+                if app.drain() {
+                    app.env.now = Local::now();
+                    app.render();
+                    app.housekeeping_toasts();
+                }
+                Some(LRESULT(0))
+            }
+            WM_MOUSEMOVE if app.cdrag.is_some() => {
+                app.update_drop(lp);
+                app.render();
+                Some(LRESULT(0))
+            }
+            WM_MOUSEMOVE if app.drag.is_some() => {
+                app.drag_move();
+                Some(LRESULT(0))
+            }
+            WM_MOUSEMOVE => {
+                let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                let _ = TrackMouseEvent(&mut tme);
+                let h = app.hit(lp);
+                if h != app.hover {
+                    app.hover = h;
+                    app.render();
+                }
+                Some(LRESULT(0))
+            }
+            0x02A3 => {
+                if app.hover.is_some() {
+                    app.hover = None;
+                    app.render();
+                }
+                Some(LRESULT(0))
+            }
+            WM_SETCURSOR => {
+                if (lp.0 & 0xFFFF) as u32 == HTCLIENT {
+                    let id = if app.hover.is_some() { IDC_HAND } else { IDC_ARROW };
+                    if let Ok(c) = LoadCursorW(None, id) {
+                        SetCursor(Some(c));
+                    }
+                    return Some(LRESULT(1));
+                }
+                None
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = ((lp.0 & 0xFFFF) as i16 as f32, ((lp.0 >> 16) & 0xFFFF) as i16 as f32);
+                if app.edit {
+                    app.edit_until = Instant::now() + std::time::Duration::from_secs(120);
+                    if let Some(i) = app.card_at(x, y) {
+                        app.cdrag = Some(CDrag { idx: i, moved: false, drop: None });
+                        let _ = SetCapture(hwnd);
+                    }
+                } else if let Some((c, id)) = app.hit(lp) {
+                    app.cards[c].click(id, &mut app.env);
+                    app.env.now = Local::now();
+                    app.render();
+                } else if !app.env.cfg.b("locked", false) {
+                    let mut cur = POINT::default();
+                    let _ = GetCursorPos(&mut cur);
+                    let win = app.wins.iter().position(|h| *h == hwnd).unwrap_or(0);
+                    app.drag = Some(Drag { cur0: cur, pos0: app.win_pos(win, app.wpx, app.hpx), win, moved: false });
+                    let _ = SetCapture(hwnd);
+                }
+                Some(LRESULT(0))
+            }
+            WM_LBUTTONUP => {
+                let _ = ReleaseCapture();
+                if app.cdrag.is_some() {
+                    app.apply_drop();
+                    app.render();
+                }
+                app.drag_end();
+                Some(LRESULT(0))
+            }
+            shell::WM_TRAY => {
+                if matches!((lp.0 & 0xFFFF) as u32, WM_RBUTTONUP | WM_LBUTTONUP) {
+                    if app.run_menu(hwnd) {
+                        PostQuitMessage(0);
+                    }
+                }
+                Some(LRESULT(0))
+            }
+            WM_MOUSEWHEEL => {
+                let mut pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
+                let _ = ScreenToClient(hwnd, &mut pt);
+                if let Some(c) = app.card_at(pt.x as f32, pt.y as f32) {
+                    let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
+                    app.cards[c].wheel(delta, &mut app.env);
+                    app.env.now = Local::now();
+                    app.render();
+                }
+                Some(LRESULT(0))
+            }
+            WM_RBUTTONUP => {
+                if app.run_menu(hwnd) {
+                    PostQuitMessage(0);
+                }
+                Some(LRESULT(0))
+            }
+            WM_NCHITTEST => Some(LRESULT(HTCLIENT as isize)),
+            _ => None,
+        }
+    });
+    match handled {
+        Some(r) => r,
+        None => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+fn main() {
+    let born = Instant::now();
+    let mut dx = 0i32;
+    let mut top = false;
+    let mut cfg_arg = None;
+    for a in std::env::args().skip(1) {
+        if let Some(p) = a.strip_prefix("--config=") {
+            cfg_arg = Some(p.to_string());
+        } else if a == "top" || a == "--top" {
+            top = true;
+        } else if let Ok(n) = a.trim_start_matches("--dx=").parse::<i32>() {
+            dx = n;
+        }
+    }
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let dpi = GetDpiForSystem() as f32 / 96.0;
+        let cfg_path = cfg::find_config(cfg_arg);
+        let cfg = cfg::Cfg::load(&cfg_path);
+        let root = cfg_path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let cache = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("cache"))).unwrap_or_else(|| "cache".into());
+        let _ = std::fs::create_dir_all(&cache);
+        let (tx, rx) = channel();
+
+        let hinst = GetModuleHandleW(None).unwrap();
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst.into(),
+            lpszClassName: w!("DesktopWidgetRs"),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap(),
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+
+        let mut mons: Vec<Mon> = Vec::new();
+        let _ = EnumDisplayMonitors(None, None, Some(mon_cb), LPARAM(&mut mons as *mut _ as isize));
+        let want = cfg.s("monitor", "");
+        let main_mon = mons.iter().position(|m| m.name == want).or_else(|| mons.iter().position(|m| m.primary)).unwrap_or(0);
+
+        let mut wins = Vec::new();
+        let mirror = cfg.b("mirror", false);
+        let n_wins = if mirror { mons.len() } else { 1 };
+        for _ in 0..n_wins {
+            let hw = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("DesktopWidgetRs"), w!("DesktopWidget"), WS_POPUP, 0, 0, 10, 10, None, None, Some(hinst.into()), None).unwrap();
+            wins.push(hw);
+        }
+        let screen = GetDC(None);
+        let memdc = CreateCompatibleDC(Some(screen));
+        ReleaseDC(None, screen);
+
+        let cfg_h = cfg.s("layout", "vertical").to_lowercase().starts_with('h');
+        let env = Env { cfg, root, cache, tx, wake: wins[0].0 as isize, now: Local::now(), tick: 0, toast: vec![], horiz: cfg_h, wx_sun: None };
+        let cards = cards::build(&env);
+
+        // порядок і колонки з placement (як у старому віджеті)
+        let mut order: Vec<(usize, bool)> = Vec::new();
+        let keys: Vec<String> = cards.iter().map(|c| c.key()).collect();
+        for (side, left) in [("right", false), ("left", true)] {
+            for k in env.cfg.placement(side) {
+                if let Some(i) = keys.iter().position(|x| *x == k) {
+                    if !order.iter().any(|(j, _)| *j == i) {
+                        order.push((i, left));
+                    }
+                }
+            }
+        }
+        for (i, c) in cards.iter().enumerate() {
+            if !order.iter().any(|(j, _)| *j == i) {
+                order.push((i, c.title().is_some()));
+            }
+        }
+
+        // позиція: left/top від робочої області монітора, інакше right/top
+        let wa = mons[main_mon].wa;
+        let cw_px = ((env.cfg.width() + 8.0) * 2.0 * dpi) as i32;
+        let top_px = (env.cfg.f("top", 8.0) as f32 * dpi) as i32;
+        let x = match env.cfg.get("left") {
+            Some(_) => wa.left + (env.cfg.f("left", 0.0) as f32 * dpi) as i32,
+            None => wa.right - cw_px - (env.cfg.f("right", 14.0) as f32 * dpi) as i32,
+        } - dx;
+        let anchor = (x.max(wa.left), (wa.top + top_px).max(wa.top));
+
+        let mut app = App {
+            env,
+            cards,
+            order,
+            rx,
+            cv: Cv::new(10, 10, dpi),
+            dpi,
+            fit: 1.0,
+            wins: wins.clone(),
+            mons,
+            main_mon,
+            anchor,
+            memdc,
+            bmp: HBITMAP::default(),
+            bits: std::ptr::null_mut(),
+            wpx: 0,
+            hpx: 0,
+            placed: vec![],
+            hover: None,
+            last_sec: 99,
+            frames: 0,
+            born,
+            top,
+            stamp: None,
+            edit: false,
+            edit_until: Instant::now(),
+            drag: None,
+            cdrag: None,
+            desk_up: false,
+            pinned: false,
+        };
+        app.do_tick();
+        app.render();
+        for hw in &wins {
+            let _ = ShowWindow(*hw, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(*hw, Some(if app.top { HWND_TOPMOST } else { HWND_BOTTOM }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        app.render();
+        app.stamp = shell::cfg_stamp(&app.env);
+        shell::tray_add(wins[0], &app.env.root);
+        if app.env.cfg.b("pinToDesktop", false) && !app.top {
+            if let Some(ww) = shell::find_workerw() {
+                for hw in &wins {
+                    let st = GetWindowLongW(*hw, GWL_STYLE) as u32;
+                    SetWindowLongW(*hw, GWL_STYLE, ((st & !WS_POPUP.0) | WS_CHILD.0) as i32);
+                    let _ = SetParent(*hw, Some(ww));
+                }
+                app.pinned = true;
+                app.render();
+            }
+        }
+        let startup = app.born.elapsed().as_secs_f32() * 1000.0;
+        app.env.log(&format!("start: first frame in {startup:.0} ms, config {}", app.env.cfg.path.display()));
+        APP.with(|c| *c.borrow_mut() = Some(app));
+        SetTimer(Some(wins[0]), 1, 50, None);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        shell::tray_remove(wins[0]);
+    }
+}

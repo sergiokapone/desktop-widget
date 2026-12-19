@@ -1,0 +1,112 @@
+// Курс НБУ (bank.gov.ua): валюти й дорогоцінні метали (за грам), зміна відносно попереднього дня
+use crate::card::*;
+use crate::gfx::*;
+use chrono::{DateTime, Local, NaiveDate};
+use serde_json::Value;
+
+struct Row {
+    name: String,
+    rate: String,
+    delta: Option<(String, bool)>, // текст, зросло?
+}
+
+pub struct Rates {
+    next: Option<DateTime<Local>>,
+    rows: Vec<Row>,
+    title: String,
+}
+
+impl Rates {
+    pub fn new() -> Rates {
+        Rates { next: None, rows: vec![], title: "Курс НБУ".into() }
+    }
+}
+
+fn find<'a>(arr: &'a [Value], cc: &str) -> Option<&'a Value> {
+    arr.iter().find(|x| x.get("cc").and_then(|c| c.as_str()) == Some(cc))
+}
+
+impl Card for Rates {
+    fn key(&self) -> String {
+        "rates".into()
+    }
+    fn title(&self) -> Option<String> {
+        Some(self.title.clone())
+    }
+    fn tick(&mut self, env: &mut Env) {
+        if self.next.map_or(true, |n| env.now >= n) {
+            self.next = Some(env.now + chrono::Duration::minutes(env.cfg.i("ratesMinutes", 60).max(10)));
+            env.spawn("rates|", || {
+                let a = crate::card::agent().get("https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?json").call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
+                let cur: Value = serde_json::from_str(&a).map_err(|e| e.to_string())?;
+                let d = cur[0]["exchangedate"].as_str().and_then(|s| NaiveDate::parse_from_str(s, "%d.%m.%Y").ok()).map(|d| (d - chrono::Duration::days(1)).format("%Y%m%d").to_string());
+                let prev = match d {
+                    Some(d) => crate::card::agent().get(&format!("https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?json&date={d}")).call().ok().and_then(|r| r.into_string().ok()).and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or(Value::Null),
+                    None => Value::Null,
+                };
+                Ok(serde_json::json!({ "cur": cur, "prev": prev }).to_string())
+            });
+        }
+    }
+    fn data(&mut self, _sub: &str, res: Result<String, String>, env: &mut Env) {
+        let Ok(t) = res else {
+            self.next = Some(env.now + chrono::Duration::seconds(60));
+            return;
+        };
+        let Ok(o) = serde_json::from_str::<Value>(&t) else { return };
+        let cur = o["cur"].as_array().cloned().unwrap_or_default();
+        let prev = o["prev"].as_array().cloned().unwrap_or_default();
+        self.rows.clear();
+        let (mut date, mut any_metal) = (String::new(), false);
+        for cc in env.cfg.strs("rates") {
+            let Some(c) = find(&cur, &cc) else { continue };
+            date = c["exchangedate"].as_str().unwrap_or("").chars().take(5).collect();
+            let metal = match cc.as_str() {
+                "XAU" => Some("Au"),
+                "XAG" => Some("Ag"),
+                "XPT" => Some("Pt"),
+                "XPD" => Some("Pd"),
+                _ => None,
+            };
+            let k = if metal.is_some() { 1.0 / 31.1035 } else { 1.0 };
+            let rate = jv_f(&c["rate"]).unwrap_or(0.0) * k;
+            let txt = if metal.is_some() && rate < 100.0 {
+                num(rate, 1, false)
+            } else if metal.is_some() {
+                group(rate)
+            } else {
+                num(rate, 2, false)
+            };
+            any_metal |= metal.is_some();
+            let mut delta = None;
+            if let Some(p) = find(&prev, &cc) {
+                let dl = rate - jv_f(&p["rate"]).unwrap_or(0.0) * k;
+                if dl.abs() >= if metal.is_some() { 0.05 } else { 0.005 } {
+                    let s = if metal.is_some() { let v = num(dl.abs(), 1, true); if dl.abs() >= 1000.0 { group(dl.abs()) } else { v } } else { num(dl.abs(), 2, false) };
+                    delta = Some((format!("{}{}", if dl > 0.0 { "▲" } else { "▼" }, s), dl > 0.0));
+                }
+            }
+            self.rows.push(Row { name: metal.map(|m| m.to_string()).unwrap_or(cc), rate: txt, delta });
+        }
+        self.title = format!("Курс НБУ{}{}", if date.is_empty() { String::new() } else { format!(" · {date}") }, if any_metal { " · мет. ₴/г" } else { "" });
+    }
+    fn content(&mut self, cv: &mut Cv, w: f32, _env: &Env) -> f32 {
+        let nm = T::new(11.0).semi().c("#9FB6CC");
+        let rt = T::new(13.0).semi().right();
+        let row_h = cv.line_h(&rt).max(cv.line_h(&nm)) + 2.0;
+        let total = (row_h * self.rows.len() as f32).max(0.0);
+        if cv.dry {
+            return total;
+        }
+        for (i, r) in self.rows.iter().enumerate() {
+            let y = i as f32 * row_h + 1.0;
+            cv.text(&nm, &r.name, 0.0, y + (row_h - 2.0 - cv.line_h(&nm)) / 2.0, 34.0);
+            cv.text(&rt, &r.rate, 34.0, y, w - 34.0 - 44.0 - 5.0);
+            if let Some((d, up)) = &r.delta {
+                let dt = T::new(9.0).c(if *up { "#FF8A7A" } else { "#7FD39A" });
+                cv.text(&dt, d, w - 44.0, y + (row_h - 2.0 - cv.line_h(&dt)) / 2.0, 44.0);
+            }
+        }
+        total
+    }
+}
