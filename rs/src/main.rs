@@ -85,6 +85,7 @@ struct App {
     hover: Option<(usize, i32)>,
     inside: bool,                        // курсор над віджетом: показуємо панель кнопок
     refresh_until: Option<Instant>,
+    bar_open: bool,                      // панель розкрита (курсор біля верхнього краю)
     pending_menu: bool,                  // меню з кнопки «⋯» відкриваємо при відпусканні кнопки миші
     last_sec: u32,
     frames: u64,
@@ -366,39 +367,42 @@ impl App {
                 }
             }
         }
-        // панель кнопок у правому верхньому куті, з'являється при наведенні: оновити, перетягування карток, меню
-        if self.inside && self.cdrag.is_none() && self.drag.is_none() {
+        // панель кнопок: у спокої лише тонка «ручка» по верхньому краю; розкривається, коли курсор біля верхнього краю справа
+        if self.inside && self.env.cfg.b("hoverBar", true) && self.cdrag.is_none() && self.drag.is_none() {
             let sc = self.cv.s;
             let lw = self.wpx as f32 / sc;
-            let (bw, n) = (22.0f32, 3);
+            let (bw, n) = (20.0f32, 3);
             let pw = bw * n as f32 + 2.0 * (n as f32 - 1.0) + 8.0;
-            let (px, py) = (lw - pw - 6.0, 6.0);
+            let (px, py) = (lw - pw - 6.0, 3.0);
             self.cv.ox = 0.0;
             self.cv.oy = 0.0;
             self.cv.card = usize::MAX;
-            self.cv.rect(px, py, pw, 26.0, 13.0, hex("#F00E1620"));
-            self.cv.rect_line(px, py, pw, 26.0, 13.0, hex("#50FFFFFF"), 1.0);
-            let spin = self.refresh_until.map_or(false, |t| Instant::now() < t);
-            let items: [(&str, &str, bool); 3] = [("\u{E72C}", "Оновити все", spin), ("\u{E70F}", "Перетягувати картки", self.edit), ("\u{E712}", "Меню", false)];
-            for (i, (g, tip, on)) in items.iter().enumerate() {
-                let bx = px + 4.0 + i as f32 * (bw + 2.0);
-                let id = i as i32 + 1;
-                let hov = self.cv.hov(id);
-                if hov || *on {
-                    self.cv.circle(bx + bw / 2.0, py + 13.0, 11.0, hex(if *on { "#5047A8FF" } else { "#38FFFFFF" }));
-                }
-                let t = T::new(12.0).mdl().c(if *on { "#9AD0FF" } else if hov { "#FFFFFF" } else { "#B8C7D6" }).center();
-                let th = self.cv.line_h(&t);
-                self.cv.text(&t, g, bx, py + (26.0 - th) / 2.0, bw);
-                self.cv.hit(bx, py + 2.0, bw, 22.0, id);
-                if hov {
-                    // підказка під панеллю
-                    let tt = T::new(10.0).c("#DDE7F0");
-                    let tw = self.cv.width(&tt, tip) + 14.0;
-                    let tx = (bx + bw / 2.0 - tw / 2.0).clamp(2.0, lw - tw - 2.0);
-                    self.cv.rect(tx, py + 31.0, tw, 20.0, 6.0, hex("#F0101923"));
-                    self.cv.rect_line(tx, py + 31.0, tw, 20.0, 6.0, hex("#40FFFFFF"), 1.0);
-                    self.cv.text(&tt, tip, tx + 7.0, py + 31.0 + (20.0 - self.cv.line_h(&tt)) / 2.0, tw);
+            if !self.bar_open {
+                self.cv.rect(px + pw / 2.0 - 14.0, 2.0, 28.0, 4.0, 2.0, hex("#55FFFFFF"));
+            } else {
+                self.cv.rect(px, py, pw, 24.0, 12.0, hex("#EB0E1620"));
+                self.cv.rect_line(px, py, pw, 24.0, 12.0, hex("#50FFFFFF"), 1.0);
+                let spin = self.refresh_until.map_or(false, |t| Instant::now() < t);
+                let items: [(&str, &str, bool); 3] = [("\u{E72C}", "Оновити все", spin), ("\u{E70F}", "Перетягувати картки", self.edit), ("\u{E712}", "Меню", false)];
+                for (i, (g, tip, on)) in items.iter().enumerate() {
+                    let bx = px + 4.0 + i as f32 * (bw + 2.0);
+                    let id = i as i32 + 1;
+                    let hov = self.cv.hov(id);
+                    if hov || *on {
+                        self.cv.circle(bx + bw / 2.0, py + 12.0, 10.0, hex(if *on { "#5047A8FF" } else { "#38FFFFFF" }));
+                    }
+                    let t = T::new(12.0).mdl().c(if *on { "#9AD0FF" } else if hov { "#FFFFFF" } else { "#B8C7D6" }).center();
+                    let th = self.cv.line_h(&t);
+                    self.cv.text(&t, g, bx, py + (24.0 - th) / 2.0, bw);
+                    self.cv.hit(bx, py + 2.0, bw, 20.0, id);
+                    if hov {
+                        let tt = T::new(10.0).c("#DDE7F0");
+                        let tw = self.cv.width(&tt, tip) + 14.0;
+                        let tx = (bx + bw / 2.0 - tw / 2.0).clamp(2.0, lw - tw - 2.0);
+                        self.cv.rect(tx, py + 29.0, tw, 20.0, 6.0, hex("#F0101923"));
+                        self.cv.rect_line(tx, py + 29.0, tw, 20.0, 6.0, hex("#40FFFFFF"), 1.0);
+                        self.cv.text(&tt, tip, tx + 7.0, py + 29.0 + (20.0 - self.cv.line_h(&tt)) / 2.0, tw);
+                    }
                 }
             }
             self.cv.card = 0;
@@ -563,7 +567,7 @@ impl App {
             Some(serde_json::Value::String(s)) if s == "removable" || s == "off" => s.clone(),
             _ => "all".to_string(),
         };
-        shell::MenuState { only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led }
+        shell::MenuState { hover_bar: self.env.cfg.b("hoverBar", true), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led }
     }
 
     /// true - віджет закривається
@@ -604,6 +608,11 @@ impl App {
             }
             ID_AUTOSTART => set_autostart(!autostart_on()),
             ID_OPENCFG => open_path(&self.env.cfg.path),
+            ID_HOVERBAR => {
+                let v = !self.env.cfg.b("hoverBar", true);
+                self.env.cfg.v["hoverBar"] = serde_json::json!(v);
+                self.save();
+            }
             ID_REFRESH => {
                 for c in self.cards.iter_mut() {
                     c.refresh();
@@ -826,9 +835,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                 let _ = TrackMouseEvent(&mut tme);
                 let h = app.hit(lp);
-                if h != app.hover || !app.inside {
+                // панель розкривається біля верхнього краю справа (120x16 логічних px) і тримається, поки курсор над нею
+                let sc = app.cv.s.max(0.1);
+                let (mx, my) = (((lp.0 & 0xFFFF) as i16 as f32) / sc, (((lp.0 >> 16) & 0xFFFF) as i16 as f32) / sc);
+                let lw = app.wpx as f32 / sc;
+                let in_zone = mx >= lw - 120.0 && my <= 16.0;
+                let in_bar = app.bar_open && mx >= lw - 90.0 && my <= 34.0;
+                let open = in_zone || in_bar;
+                if h != app.hover || !app.inside || open != app.bar_open {
                     app.hover = h;
                     app.inside = true;
+                    app.bar_open = open;
                     app.render();
                 }
                 Some(LRESULT(0))
@@ -837,6 +854,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if app.hover.is_some() || app.inside {
                     app.hover = None;
                     app.inside = false;
+                    app.bar_open = false;
                     app.render();
                 }
                 Some(LRESULT(0))
@@ -1048,6 +1066,7 @@ fn main() {
             hover: None,
             inside: false,
             refresh_until: None,
+            bar_open: false,
             pending_menu: false,
             last_sec: 99,
             frames: 0,

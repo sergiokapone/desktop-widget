@@ -300,6 +300,7 @@ pub struct MenuState {
     pub icons: PathBuf,
     pub edit: bool,
     pub horiz: bool,
+    pub hover_bar: bool,
     pub only_shows: bool,           // повторне меню лише зі списком віджетів (щоб відмітити кілька підряд)
     pub pos: Option<(i32, i32)>,
     pub mons: Vec<(String, bool)>, // підписи моніторів (основний першим) і чи вибраний
@@ -320,6 +321,7 @@ pub const ID_EXIT: usize = 7;
 pub const ID_SHOW: usize = 100; // + індекс
 pub const ID_LIST: usize = 200; // 200 all, 201 removable
 pub const ID_REFRESH: usize = 8;
+pub const ID_HOVERBAR: usize = 9;
 pub const ID_MON: usize = 400; // 400 дублювати, 401.. монітори
 pub const ID_MODE: usize = 300; // 300 вертикальний, 301 горизонтальний
 pub const ID_LED: usize = 210; // 210 all, 211 removable, 212 off
@@ -373,6 +375,7 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         add(mm, ID_MODE + 1, "Горизонтальний", st.horiz);
         sub(m, mm, "Режим");
         add(m, ID_EDIT, "Перетягувати картки", st.edit);
+        add(m, ID_HOVERBAR, "Панель кнопок при наведенні", st.hover_bar);
         if st.mons.len() > 1 {
             let mo = CreatePopupMenu().unwrap();
             add(mo, ID_MON, "Дублювати", st.mirror);
