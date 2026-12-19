@@ -238,20 +238,16 @@ impl App {
         if wpx == self.wpx && hpx == self.hpx && !self.bits.is_null() {
             return;
         }
-        // зміна розміру: прилипле до правого/нижнього краю лишається прилиплим, і вікно не виходить за межі екрана
+        // зміна розміру: прилипле до правого краю лишається прилиплим, і вікно не виходить за межі екрана по горизонталі.
+        // Вертикально нічого не зсуваємо: від anchor.1 залежить доступна висота для масштабу, інакше масштаб "гойдається"
         {
             let wa = self.mons[self.main_mon].wa;
             let tol = (12.0 * self.dpi) as i32;
-            if self.wpx > 0 {
-                if self.anchor.0 + self.wpx >= wa.right - tol {
-                    self.anchor.0 = wa.right - wpx;
-                }
-                if self.anchor.1 + self.hpx >= wa.bottom - tol {
-                    self.anchor.1 = wa.bottom - hpx;
-                }
+            if self.wpx > 0 && self.anchor.0 + self.wpx >= wa.right - tol {
+                self.anchor.0 = wa.right - wpx;
             }
             self.anchor.0 = self.anchor.0.min(wa.right - wpx).max(wa.left);
-            self.anchor.1 = self.anchor.1.min(wa.bottom - hpx).max(wa.top);
+            self.anchor.1 = self.anchor.1.max(wa.top);
         }
         unsafe {
             let screen = GetDC(None);
@@ -292,6 +288,9 @@ impl App {
         let ideal = if need > avail && avail > 300.0 && !self.env.horiz { avail / need } else { 1.0 };
         let cand = if ideal >= 1.0 { 1.0 } else { (ideal * 50.0).floor() / 50.0 };
         if !(self.fit <= ideal + 0.0005 && (cand - self.fit) < 0.04) {
+            if (self.fit - cand).abs() > 0.001 {
+                self.env.log(&format!("fit {:.2} -> {:.2} (ideal {:.2}, need {:.0}, avail {:.0}, top {})", self.fit, cand, ideal, need, avail, self.anchor.1));
+            }
             self.fit = cand;
         }
         let s = self.dpi * self.fit;
