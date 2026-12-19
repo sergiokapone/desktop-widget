@@ -2,7 +2,7 @@
 use crate::card::*;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Graphics::Gdi::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -300,6 +300,7 @@ pub struct MenuState {
     pub icons: PathBuf,
     pub edit: bool,
     pub horiz: bool,
+    pub theme: String,
     pub hover_bar: bool,
     pub only_shows: bool,           // повторне меню лише зі списком віджетів (щоб відмітити кілька підряд)
     pub pos: Option<(i32, i32)>,
@@ -320,6 +321,7 @@ pub const ID_RESTART: usize = 6;
 pub const ID_EXIT: usize = 7;
 pub const ID_SHOW: usize = 100; // + індекс
 pub const ID_LIST: usize = 200; // 200 all, 201 removable
+pub const ID_THEME: usize = 500; // 500 авто, 501 темна, 502 світла
 pub const ID_REFRESH: usize = 8;
 pub const ID_HOVERBAR: usize = 9;
 pub const ID_MON: usize = 400; // 400 дублювати, 401.. монітори
@@ -375,6 +377,11 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         add(mm, ID_MODE + 1, "Горизонтальний", st.horiz);
         sub(m, mm, "Режим");
         add(m, ID_EDIT, "Перетягувати картки", st.edit);
+        let th = CreatePopupMenu().unwrap();
+        add(th, ID_THEME, "Авто (як у Windows)", st.theme != "dark" && st.theme != "light");
+        add(th, ID_THEME + 1, "Темна", st.theme == "dark");
+        add(th, ID_THEME + 2, "Світла", st.theme == "light");
+        sub(m, th, "Тема");
         add(m, ID_HOVERBAR, "Панель кнопок при наведенні", st.hover_bar);
         if st.mons.len() > 1 {
             let mo = CreatePopupMenu().unwrap();
@@ -459,3 +466,14 @@ unsafe fn track(hwnd: HWND, m: HMENU, pos: Option<(i32, i32)>) -> ((i32, i32), u
     (last, r.0 as usize)
 }
 
+
+/// Світла тема програм Windows (лише читання з реєстру; нічого не пишемо)
+pub fn system_light() -> bool {
+    use windows::Win32::System::Registry::*;
+    unsafe {
+        let mut v = 0u32;
+        let mut n = 4u32;
+        let r = RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut core::ffi::c_void), Some(&mut n));
+        r.is_ok() && v != 0
+    }
+}

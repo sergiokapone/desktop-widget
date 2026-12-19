@@ -156,9 +156,24 @@ pub struct Cv {
     pub card: usize,
     pub hover: Option<(usize, i32)>,
     pub fill_h: f32,
+    pub light: bool, // світла тема: світлі нейтральні кольори інвертуються, насичені темнішають
     pub fonts: Fonts,
     cache: HashMap<GlyphKey, GlyphBmp>,
     mask: Option<sk::Mask>,
+}
+
+/// Колір для світлої теми: світлі нейтральні (текст, прозорі білі підкладки) -> темні; світлі насичені -> трохи темніші
+pub fn theme_col(c: Col) -> Col {
+    let (r, g, b) = (c[0] as f32, c[1] as f32, c[2] as f32);
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    let lum = (0.30 * r + 0.59 * g + 0.11 * b) / 255.0;
+    if mx - mn < 30.0 && lum > 0.5 {
+        [255 - c[0], 255 - c[1], 255 - c[2], c[3]]
+    } else if lum > 0.42 {
+        [(r * 0.72) as u8, (g * 0.72) as u8, (b * 0.72) as u8, c[3]]
+    } else {
+        c
+    }
 }
 
 fn paint(c: Col) -> sk::Paint<'static> {
@@ -222,6 +237,7 @@ impl Cv {
             card: 0,
             hover: None,
             fill_h: 0.0,
+            light: false,
             fonts: Fonts::new(),
             cache: HashMap::new(),
             mask: None,
@@ -252,6 +268,7 @@ impl Cv {
         self.mask = None;
     }
     pub fn fill_path(&mut self, p: &sk::Path, c: Col) {
+        let c = if self.light { theme_col(c) } else { c };
         if self.dry || c[3] == 0 {
             return;
         }
@@ -259,6 +276,7 @@ impl Cv {
         self.pm.fill_path(p, &paint(c), sk::FillRule::Winding, t, self.mask.as_ref());
     }
     pub fn stroke_path(&mut self, p: &sk::Path, c: Col, w: f32, round: bool) {
+        let c = if self.light { theme_col(c) } else { c };
         if self.dry || c[3] == 0 {
             return;
         }
@@ -290,6 +308,7 @@ impl Cv {
         if self.dry {
             return;
         }
+        let (c0, c1) = if self.light { (theme_col(c0), theme_col(c1)) } else { (c0, c1) };
         let sh = sk::LinearGradient::new(
             sk::Point::from_xy(0.0, y),
             sk::Point::from_xy(0.0, y + h),
@@ -539,7 +558,7 @@ impl Cv {
         let mut pen = (self.ox + x) * s;
         let by = ((self.oy + base) * s).round() as i32;
         let (w, h) = (self.pm.width() as i32, self.pm.height() as i32);
-        let col = t.col;
+        let col = if self.light { theme_col(t.col) } else { t.col };
         // світлий текст на темному виглядає тонше за лінійного змішування: трохи підсилюємо покриття (як гамма в DirectWrite)
         let lum = (0.30 * col[0] as f32 + 0.59 * col[1] as f32 + 0.11 * col[2] as f32) / 255.0;
         let expo = 1.0 - 0.32 * lum;

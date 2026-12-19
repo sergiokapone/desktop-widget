@@ -63,6 +63,9 @@ impl Card for DateCard {
     fn key(&self) -> String {
         "date".into()
     }
+    fn themed(&self) -> bool {
+        false
+    }
     fn chrome(&self) -> Chrome {
         Chrome { pad: [0.0; 4], border: 0.0, plain: true, bg: None }
     }

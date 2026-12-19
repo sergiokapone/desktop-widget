@@ -12,6 +12,9 @@ impl Card for Clock {
     fn chrome(&self) -> Chrome {
         Chrome { pad: [0.0, 6.0, 0.0, 6.0], ..Default::default() }
     }
+    fn themed(&self) -> bool {
+        false
+    }
     fn vcenter(&self) -> bool {
         true
     }

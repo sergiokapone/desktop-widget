@@ -114,6 +114,10 @@ pub trait Card {
     fn visible(&self) -> bool {
         true
     }
+    /// підкоряється світлій темі (годинник і дата мають власні фіксовані кольори)
+    fn themed(&self) -> bool {
+        true
+    }
     /// у горизонтальному режимі картка завширшки в дві одиниці
     fn wide(&self, _env: &Env) -> bool {
         false

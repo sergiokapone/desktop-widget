@@ -85,6 +85,7 @@ struct App {
     hover: Option<(usize, i32)>,
     inside: bool,                        // курсор над віджетом: показуємо панель кнопок
     refresh_until: Option<Instant>,
+    sys_light: bool,                     // тема Windows (світла) - для theme: auto
     bar_open: bool,                      // панель розкрита (курсор біля верхнього краю)
     pending_menu: bool,                  // меню з кнопки «⋯» відкриваємо при відпусканні кнопки миші
     last_sec: u32,
@@ -279,6 +280,14 @@ impl App {
         }
     }
 
+    fn light(&self) -> bool {
+        match self.env.cfg.s("theme", "auto").to_lowercase().as_str() {
+            "light" => true,
+            "dark" => false,
+            _ => self.sys_light,
+        }
+    }
+
     fn render(&mut self) {
         let (placed, wl, hl) = self.layout();
         // масштаб: DPI системи і підгонка під висоту екрана (кроками по 2 %, без дрібних стрибків)
@@ -299,21 +308,34 @@ impl App {
         self.cv.s = s;
         self.cv.hover = self.hover;
         self.cv.clear();
+        let light = self.light();
         for p in &placed {
             let warn = self.cards[p.idx].warn();
             if !p.ch.plain {
-                let bg = p.ch.bg.unwrap_or_else(|| {
-                    let mut c = hex("#121C27");
-                    c[3] = self.env.cfg.i("glassAlpha", 200).clamp(60, 255) as u8;
-                    c
-                });
+                self.cv.light = false;
+                let ga = self.env.cfg.i("glassAlpha", 200).clamp(60, 255) as u8;
+                let bg = match (p.ch.bg, light) {
+                    (Some(c), false) => c,
+                    // власний фон (тривога) у світлій темі: пастельний відтінок того ж кольору
+                    (Some(c), true) => [(255.0 - (255.0 - c[0] as f32) * 0.22) as u8, (255.0 - (255.0 - c[1] as f32) * 0.22) as u8, (255.0 - (255.0 - c[2] as f32) * 0.22) as u8, 0xE0],
+                    (None, false) => {
+                        let mut c = hex("#121C27");
+                        c[3] = ga;
+                        c
+                    }
+                    (None, true) => {
+                        let mut c = hex("#F6F8FB");
+                        c[3] = ga.max(0xE6);
+                        c
+                    }
+                };
                 self.cv.ox = 0.0;
                 self.cv.oy = 0.0;
                 // глибина: м'яка тінь знизу, скло і тонкий світлий відблиск по верхній грані
-                self.cv.rect(p.x, p.y + 2.0, p.w, p.h, 11.0, hex("#26000000"));
+                self.cv.rect(p.x, p.y + 2.0, p.w, p.h, 11.0, hex(if light { "#1A000000" } else { "#26000000" }));
                 self.cv.rect(p.x, p.y, p.w, p.h, 10.0, bg);
-                self.cv.rect(p.x + 8.0, p.y + 1.0, p.w - 16.0, 1.0, 0.5, hex("#1EFFFFFF"));
-                self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex("#30FFFFFF"), p.ch.border.max(1.0));
+                self.cv.rect(p.x + 8.0, p.y + 1.0, p.w - 16.0, 1.0, 0.5, hex(if light { "#99FFFFFF" } else { "#1EFFFFFF" }));
+                self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex(if light { "#30000000" } else { "#30FFFFFF" }), p.ch.border.max(1.0));
                 if warn > 0 {
                     // стан картки видно й без рамки: легка заливка кольором стану
                     self.cv.rect(p.x, p.y, p.w, p.h, 10.0, hex(if warn >= 2 { "#16FF5A4D" } else { "#12FFB547" }));
@@ -328,6 +350,7 @@ impl App {
                 }
             }
             let (cx, cy) = (p.x + p.ch.border + p.ch.pad[0], p.y + p.ch.border + p.ch.pad[1]);
+            self.cv.light = light && self.cards[p.idx].themed();
             if let Some(t) = &p.title {
                 self.cv.ox = cx;
                 self.cv.oy = cy;
@@ -341,6 +364,7 @@ impl App {
             self.cv.card = p.idx;
             self.cards[p.idx].content(&mut self.cv, p.content_w, &self.env);
         }
+        self.cv.light = false;
         if let Some(cd) = &self.cdrag {
             if let Some((t, after)) = cd.drop {
                 if let Some(p) = placed.iter().find(|p| p.idx == t) {
@@ -460,6 +484,11 @@ impl App {
 
     /// раз на секунду: порядок вікон (Win+D), зміна конфігу, режим редагування, сповіщення
     fn housekeeping(&mut self) {
+        let sl = shell::system_light();
+        if sl != self.sys_light {
+            self.sys_light = sl;
+            self.render();
+        }
         if !self.top && !self.pinned {
             let ds = shell::desktop_shown();
             if ds != self.desk_up {
@@ -566,7 +595,7 @@ impl App {
             Some(serde_json::Value::String(s)) if s == "removable" || s == "off" => s.clone(),
             _ => "all".to_string(),
         };
-        shell::MenuState { hover_bar: self.env.cfg.b("hoverBar", true), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led }
+        shell::MenuState { theme: self.env.cfg.s("theme", "auto").to_lowercase(), hover_bar: self.env.cfg.b("hoverBar", true), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led }
     }
 
     /// true - віджет закривається
@@ -607,6 +636,10 @@ impl App {
             }
             ID_AUTOSTART => set_autostart(!autostart_on()),
             ID_OPENCFG => open_path(&self.env.cfg.path),
+            i if (shell::ID_THEME..shell::ID_THEME + 3).contains(&i) => {
+                self.env.cfg.v["theme"] = serde_json::json!(["auto", "dark", "light"][i - shell::ID_THEME]);
+                self.save();
+            }
             ID_HOVERBAR => {
                 let v = !self.env.cfg.b("hoverBar", true);
                 self.env.cfg.v["hoverBar"] = serde_json::json!(v);
@@ -1065,6 +1098,7 @@ fn main() {
             hover: None,
             inside: false,
             refresh_until: None,
+            sys_light: shell::system_light(),
             bar_open: false,
             pending_menu: false,
             last_sec: 99,
