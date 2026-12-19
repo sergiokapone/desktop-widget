@@ -5,6 +5,7 @@ use crate::gfx::*;
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Timelike};
 use std::time::Instant;
 
+#[allow(dead_code)]
 pub struct DateCard {
     texts: Vec<String>, // iCal-тексти за індексом календаря
     list: Vec<Ev>,
@@ -64,6 +65,9 @@ impl Card for DateCard {
     }
     fn chrome(&self) -> Chrome {
         Chrome { pad: [0.0; 4], border: 0.0, plain: true, bg: None }
+    }
+    fn refresh(&mut self) {
+        self.next_fetch = None;
     }
     fn tick(&mut self, env: &mut Env) {
         if self.next_fetch.map_or(true, |n| env.now >= n) {

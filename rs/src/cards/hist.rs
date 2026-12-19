@@ -37,6 +37,9 @@ impl Card for Hist {
     fn title(&self) -> Option<String> {
         Some(self.title.clone())
     }
+    fn refresh(&mut self) {
+        self.next = None;
+    }
     fn tick(&mut self, env: &mut Env) {
         if self.next.map_or(true, |n| env.now >= n) {
             let tomorrow = (env.now.date_naive() + chrono::Duration::days(1)).and_hms_opt(0, 1, 0).unwrap();

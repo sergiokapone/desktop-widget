@@ -27,6 +27,9 @@ impl Card for Air {
     fn title(&self) -> Option<String> {
         Some("Повітря й УФ".into())
     }
+    fn refresh(&mut self) {
+        self.next = None;
+    }
     fn tick(&mut self, env: &mut Env) {
         if self.next.map_or(true, |n| env.now >= n) {
             self.next = Some(env.now + chrono::Duration::minutes(env.cfg.i("airMinutes", 30).max(10)));

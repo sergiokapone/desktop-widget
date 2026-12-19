@@ -41,6 +41,9 @@ impl Card for Alert {
     fn warn(&self) -> u8 {
         self.lvl
     }
+    fn refresh(&mut self) {
+        self.next = None;
+    }
     fn tick(&mut self, env: &mut Env) {
         if self.next.map_or(true, |n| env.now >= n) {
             self.next = Some(env.now + chrono::Duration::seconds(env.cfg.i("alertSeconds", 60).max(15)));

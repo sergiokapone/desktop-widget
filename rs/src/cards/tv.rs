@@ -74,6 +74,9 @@ impl Card for Tv {
     fn visible(&self) -> bool {
         self.visible
     }
+    fn refresh(&mut self) {
+        self.next = None;
+    }
     fn tick(&mut self, env: &mut Env) {
         if self.next.map_or(true, |n| env.now >= n) {
             self.next = Some(env.now + chrono::Duration::seconds(20));

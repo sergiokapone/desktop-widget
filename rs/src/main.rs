@@ -29,6 +29,7 @@ pub fn wake(h: isize) {
     }
 }
 
+#[allow(dead_code)]
 struct Placed {
     idx: usize,
     x: f32,
@@ -43,6 +44,7 @@ struct Placed {
     left: bool,
 }
 
+#[allow(dead_code)]
 struct Drag {
     cur0: POINT,
     pos0: (i32, i32),
@@ -81,6 +83,9 @@ struct App {
     hpx: i32,
     placed: Vec<Placed>,
     hover: Option<(usize, i32)>,
+    inside: bool,                        // курсор над віджетом: показуємо панель кнопок
+    refresh_until: Option<Instant>,
+    pending_menu: bool,                  // меню з кнопки «⋯» відкриваємо при відпусканні кнопки миші
     last_sec: u32,
     frames: u64,
     born: Instant,
@@ -136,7 +141,7 @@ impl App {
             self.cv.card = idx;
             let c_h = self.cards[idx].content(&mut self.cv, content_w, &self.env);
             let head_h = match &title {
-                Some(_) => self.cv.line_h(&T::new(9.5).semi()) + 3.0,
+                Some(_) => 16.0,
                 None => 0.0,
             };
             let h = (c_h + head_h + pad[1] + pad[3] + 2.0 * ch.border).round();
@@ -157,7 +162,7 @@ impl App {
                 let row = std::mem::take(&mut cols[k]);
                 let mut line: Vec<Placed> = Vec::new();
                 let mut x = 0.0;
-                let mut flush = |line: &mut Vec<Placed>, y: &mut f32, all: &mut Vec<Placed>| {
+                let flush = |line: &mut Vec<Placed>, y: &mut f32, all: &mut Vec<Placed>| {
                     if line.is_empty() {
                         return;
                     }
@@ -297,22 +302,36 @@ impl App {
         for p in &placed {
             let warn = self.cards[p.idx].warn();
             if !p.ch.plain {
-                let bg = p.ch.bg.unwrap_or(hex("#C0121C27"));
+                let bg = p.ch.bg.unwrap_or_else(|| {
+                    let mut c = hex("#121C27");
+                    c[3] = self.env.cfg.i("glassAlpha", 200).clamp(60, 255) as u8;
+                    c
+                });
                 self.cv.ox = 0.0;
                 self.cv.oy = 0.0;
+                // глибина: м'яка тінь знизу, скло і тонкий світлий відблиск по верхній грані
+                self.cv.rect(p.x, p.y + 2.0, p.w, p.h, 11.0, hex("#26000000"));
                 self.cv.rect(p.x, p.y, p.w, p.h, 10.0, bg);
+                self.cv.rect(p.x + 8.0, p.y + 1.0, p.w - 16.0, 1.0, 0.5, hex("#1EFFFFFF"));
                 self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex("#30FFFFFF"), p.ch.border.max(1.0));
                 if warn > 0 {
-                    self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex(if warn >= 2 { "#FF5A4D" } else { "#FFB547" }), 2.0);
+                    // стан картки видно й без рамки: легка заливка кольором стану
+                    self.cv.rect(p.x, p.y, p.w, p.h, 10.0, hex(if warn >= 2 { "#16FF5A4D" } else { "#12FFB547" }));
+                    self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex(if warn >= 2 { BAD } else { WARN }), 2.0);
                 } else if self.edit {
-                    self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex("#47A8FF"), 2.0);
+                    self.cv.rect(p.x, p.y, p.w, p.h, 10.0, hex("#1447A8FF"));
+                    self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex("#47A8FF"), 1.5);
+                    // «ручка»: три крапки зверху по центру, картку можна взяти
+                    for k in -1..=1 {
+                        self.cv.circle(p.x + p.w / 2.0 + k as f32 * 6.0, p.y + 5.0, 1.4, hex("#9AD0FF"));
+                    }
                 }
             }
             let (cx, cy) = (p.x + p.ch.border + p.ch.pad[0], p.y + p.ch.border + p.ch.pad[1]);
             if let Some(t) = &p.title {
                 self.cv.ox = cx;
                 self.cv.oy = cy;
-                self.cv.text(&T::new(9.5).semi().c("#8FA3B5").trim(), t, 0.0, 0.0, p.content_w);
+                self.cv.text(&T::new(9.5).semi().c("#9DB2C5").trim(), t, 0.0, 0.0, p.content_w);
             }
             let inner = p.h - 2.0 * p.ch.border - p.ch.pad[1] - p.ch.pad[3] - p.head_h;
             let off = if self.cards[p.idx].vcenter() { ((inner - p.c_h) / 2.0).max(0.0) } else { 0.0 };
@@ -328,24 +347,61 @@ impl App {
                     self.cv.ox = 0.0;
                     self.cv.oy = 0.0;
                     // мітка посередині проміжку між картками (6 px по вертикалі, 8 по горизонталі): м'яке сяйво, лінія й круглі кінці
-                    let (glow, core, dot) = (hex("#4047A8FF"), hex("#47A8FF"), hex("#9AD0FF"));
+                    let (glow, core, dot) = (hex("#4047A8FF"), hex("#47A8FF"), hex("#CFE6FF"));
                     if self.env.horiz {
                         let x = (if after { p.x + p.w + 4.0 } else { p.x - 4.0 }).max(2.0);
                         let (y0, y1) = (p.y + 4.0, p.y + p.h - 4.0);
-                        self.cv.rect(x - 3.5, y0, 7.0, y1 - y0, 3.5, glow);
-                        self.cv.rect(x - 1.5, y0, 3.0, y1 - y0, 1.5, core);
+                        self.cv.rect(x - 4.0, y0, 8.0, y1 - y0, 4.0, glow);
+                        self.cv.rect(x - 2.0, y0, 4.0, y1 - y0, 2.0, core);
                         self.cv.circle(x, y0, 3.5, dot);
                         self.cv.circle(x, y1, 3.5, dot);
                     } else {
                         let y = (if after { p.y + p.h + 3.0 } else { p.y - 3.0 }).max(2.0);
                         let (x0, x1) = (p.x + 6.0, p.x + p.w - 6.0);
-                        self.cv.rect(x0, y - 3.5, x1 - x0, 7.0, 3.5, glow);
-                        self.cv.rect(x0, y - 1.5, x1 - x0, 3.0, 1.5, core);
+                        self.cv.rect(x0, y - 4.0, x1 - x0, 8.0, 4.0, glow);
+                        self.cv.rect(x0, y - 2.0, x1 - x0, 4.0, 2.0, core);
                         self.cv.circle(x0, y, 3.5, dot);
                         self.cv.circle(x1, y, 3.5, dot);
                     }
                 }
             }
+        }
+        // панель кнопок у правому верхньому куті, з'являється при наведенні: оновити, перетягування карток, меню
+        if self.inside && self.cdrag.is_none() && self.drag.is_none() {
+            let sc = self.cv.s;
+            let lw = self.wpx as f32 / sc;
+            let (bw, n) = (22.0f32, 3);
+            let pw = bw * n as f32 + 2.0 * (n as f32 - 1.0) + 8.0;
+            let (px, py) = (lw - pw - 6.0, 6.0);
+            self.cv.ox = 0.0;
+            self.cv.oy = 0.0;
+            self.cv.card = usize::MAX;
+            self.cv.rect(px, py, pw, 26.0, 13.0, hex("#F00E1620"));
+            self.cv.rect_line(px, py, pw, 26.0, 13.0, hex("#50FFFFFF"), 1.0);
+            let spin = self.refresh_until.map_or(false, |t| Instant::now() < t);
+            let items: [(&str, &str, bool); 3] = [("\u{E72C}", "Оновити все", spin), ("\u{E70F}", "Перетягувати картки", self.edit), ("\u{E712}", "Меню", false)];
+            for (i, (g, tip, on)) in items.iter().enumerate() {
+                let bx = px + 4.0 + i as f32 * (bw + 2.0);
+                let id = i as i32 + 1;
+                let hov = self.cv.hov(id);
+                if hov || *on {
+                    self.cv.circle(bx + bw / 2.0, py + 13.0, 11.0, hex(if *on { "#5047A8FF" } else { "#38FFFFFF" }));
+                }
+                let t = T::new(12.0).mdl().c(if *on { "#9AD0FF" } else if hov { "#FFFFFF" } else { "#B8C7D6" }).center();
+                let th = self.cv.line_h(&t);
+                self.cv.text(&t, g, bx, py + (26.0 - th) / 2.0, bw);
+                self.cv.hit(bx, py + 2.0, bw, 22.0, id);
+                if hov {
+                    // підказка під панеллю
+                    let tt = T::new(10.0).c("#DDE7F0");
+                    let tw = self.cv.width(&tt, tip) + 14.0;
+                    let tx = (bx + bw / 2.0 - tw / 2.0).clamp(2.0, lw - tw - 2.0);
+                    self.cv.rect(tx, py + 31.0, tw, 20.0, 6.0, hex("#F0101923"));
+                    self.cv.rect_line(tx, py + 31.0, tw, 20.0, 6.0, hex("#40FFFFFF"), 1.0);
+                    self.cv.text(&tt, tip, tx + 7.0, py + 31.0 + (20.0 - self.cv.line_h(&tt)) / 2.0, tw);
+                }
+            }
+            self.cv.card = 0;
         }
         self.placed = placed;
         unsafe { self.present() };
@@ -374,7 +430,7 @@ impl App {
     fn hit(&self, lp: LPARAM) -> Option<(usize, i32)> {
         let x = (lp.0 & 0xFFFF) as i16 as f32;
         let y = ((lp.0 >> 16) & 0xFFFF) as i16 as f32;
-        self.cv.hits.iter().find(|h| x >= h.x0 && x < h.x1 && y >= h.y0 && y < h.y1).map(|h| (h.card, h.id))
+        self.cv.hits.iter().rev().find(|h| x >= h.x0 && x < h.x1 && y >= h.y0 && y < h.y1).map(|h| (h.card, h.id))
     }
 
     fn card_at(&self, x: f32, y: f32) -> Option<usize> {
@@ -548,6 +604,13 @@ impl App {
             }
             ID_AUTOSTART => set_autostart(!autostart_on()),
             ID_OPENCFG => open_path(&self.env.cfg.path),
+            ID_REFRESH => {
+                for c in self.cards.iter_mut() {
+                    c.refresh();
+                }
+                self.env.log("refresh all");
+                self.do_tick();
+            }
             ID_RESTART => {
                 restart();
                 return true;
@@ -763,15 +826,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                 let _ = TrackMouseEvent(&mut tme);
                 let h = app.hit(lp);
-                if h != app.hover {
+                if h != app.hover || !app.inside {
                     app.hover = h;
+                    app.inside = true;
                     app.render();
                 }
                 Some(LRESULT(0))
             }
             0x02A3 => {
-                if app.hover.is_some() {
+                if app.hover.is_some() || app.inside {
                     app.hover = None;
+                    app.inside = false;
                     app.render();
                 }
                 Some(LRESULT(0))
@@ -788,12 +853,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = ((lp.0 & 0xFFFF) as i16 as f32, ((lp.0 >> 16) & 0xFFFF) as i16 as f32);
-                if app.edit {
+                if app.edit && !matches!(app.hit(lp), Some((usize::MAX, _))) {
                     app.edit_until = Instant::now() + std::time::Duration::from_secs(120);
                     if let Some(i) = app.card_at(x, y) {
                         app.cdrag = Some(CDrag { idx: i, moved: false, drop: None });
                         let _ = SetCapture(hwnd);
                     }
+                } else if let Some((usize::MAX, id)) = app.hit(lp) {
+                    match id {
+                        1 => {
+                            app.refresh_until = Some(Instant::now() + std::time::Duration::from_millis(1200));
+                            app.on_menu(shell::ID_REFRESH);
+                        }
+                        2 => {
+                            app.on_menu(shell::ID_EDIT);
+                        }
+                        _ => app.pending_menu = true,
+                    }
+                    app.render();
                 } else if let Some((c, id)) = app.hit(lp) {
                     app.cards[c].click(id, &mut app.env);
                     app.env.now = Local::now();
@@ -809,6 +886,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_LBUTTONUP => {
                 let _ = ReleaseCapture();
+                if std::mem::take(&mut app.pending_menu) {
+                    if app.run_menu(hwnd) {
+                        PostQuitMessage(0);
+                    }
+                    return Some(LRESULT(0));
+                }
                 if app.cdrag.is_some() {
                     app.apply_drop();
                     app.render();
@@ -953,6 +1036,9 @@ fn main() {
             hpx: 0,
             placed: vec![],
             hover: None,
+            inside: false,
+            refresh_until: None,
+            pending_menu: false,
             last_sec: 99,
             frames: 0,
             born,

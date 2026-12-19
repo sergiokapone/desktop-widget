@@ -208,6 +208,8 @@ pub fn rrect4(x: f32, y: f32, w: f32, h: f32, r: [f32; 4]) -> Option<sk::Path> {
     p.finish()
 }
 
+#[allow(dead_code)]
+#[allow(dead_code)]
 impl Cv {
     pub fn new(w: u32, h: u32, s: f32) -> Cv {
         Cv {

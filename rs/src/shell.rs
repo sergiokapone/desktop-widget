@@ -319,6 +319,7 @@ pub const ID_RESTART: usize = 6;
 pub const ID_EXIT: usize = 7;
 pub const ID_SHOW: usize = 100; // + індекс
 pub const ID_LIST: usize = 200; // 200 all, 201 removable
+pub const ID_REFRESH: usize = 8;
 pub const ID_MON: usize = 400; // 400 дублювати, 401.. монітори
 pub const ID_MODE: usize = 300; // 300 вертикальний, 301 горизонтальний
 pub const ID_LED: usize = 210; // 210 all, 211 removable, 212 off
@@ -348,6 +349,8 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
             let w = wide(text);
             let _ = AppendMenuW(menu, MF_POPUP, sm.0 as usize, PCWSTR(w.as_ptr()));
         };
+        add(m, ID_REFRESH, "\u{27F3}  Оновити все", false);
+        sep(m);
         // Віджети
         let shows = CreatePopupMenu().unwrap();
         let mut prev_left: Option<bool> = None;

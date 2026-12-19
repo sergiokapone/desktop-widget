@@ -83,6 +83,12 @@ impl Env {
     }
 }
 
+/// Єдина палітра станів: норма / увага / тривога
+#[allow(dead_code)]
+pub const OK: &str = "#47C97A";
+pub const WARN: &str = "#FFB547";
+pub const BAD: &str = "#FF5A4D";
+
 pub struct Chrome {
     pub pad: [f32; 4], // ліво, верх, право, низ
     pub bg: Option<Col>,
@@ -123,6 +129,8 @@ pub trait Card {
     /// Вміст у локальних координатах (0,0 - ліво-верх області вмісту), w - ширина; повертає висоту
     fn content(&mut self, cv: &mut Cv, w: f32, env: &Env) -> f32;
     fn tick(&mut self, _env: &mut Env) {}
+    /// «Оновити все»: наступне опитування - негайно
+    fn refresh(&mut self) {}
     fn data(&mut self, _sub: &str, _res: Result<String, String>, _env: &mut Env) {}
     fn data_bin(&mut self, _sub: &str, _bytes: Vec<u8>, _env: &mut Env) {}
     fn click(&mut self, _id: i32, _env: &mut Env) {}

@@ -24,6 +24,7 @@ struct Drive {
     devnum: Option<u32>,
 }
 
+#[allow(dead_code)]
 pub struct Drives {
     list: Vec<Drive>,
     ext_cache: HashMap<String, bool>,

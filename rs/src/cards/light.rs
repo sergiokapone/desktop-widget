@@ -268,6 +268,10 @@ impl Card for Light {
     fn warn(&self) -> u8 {
         self.view.warn
     }
+    fn refresh(&mut self) {
+        self.next_data = None;
+        self.next_ch = None;
+    }
     fn tick(&mut self, env: &mut Env) {
         if self.next_ch.map_or(true, |n| env.now >= n) {
             self.next_ch = Some(env.now + Duration::seconds(env.cfg.i("lightChannelSeconds", 60).max(20)));

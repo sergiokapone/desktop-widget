@@ -247,6 +247,7 @@ pub fn ics_events(text: &str, from: NaiveDate, days: i64) -> Vec<Ev> {
     res
 }
 
+#[allow(dead_code)]
 pub fn now_date(n: &DateTime<Local>) -> NaiveDate {
     n.date_naive()
 }

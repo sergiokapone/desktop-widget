@@ -445,6 +445,7 @@ impl Phone {
             warn: 0,
         }
     }
+    #[allow(dead_code)]
     pub fn has_adb(&self) -> bool {
         self.adb.is_some()
     }
@@ -485,6 +486,9 @@ impl Card for Phone {
     }
     fn warn(&self) -> u8 {
         self.warn
+    }
+    fn refresh(&mut self) {
+        self.next = None;
     }
     fn tick(&mut self, env: &mut Env) {
         if self.busy || !self.next.map_or(true, |n| env.now >= n) {

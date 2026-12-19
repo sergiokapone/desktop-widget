@@ -33,6 +33,9 @@ impl Card for Space {
     fn title(&self) -> Option<String> {
         Some("Сонце й космічна погода".into())
     }
+    fn refresh(&mut self) {
+        self.next = None;
+    }
     fn tick(&mut self, env: &mut Env) {
         if self.next.map_or(true, |n| env.now >= n) {
             self.next = Some(env.now + chrono::Duration::minutes(15));
@@ -60,7 +63,7 @@ impl Card for Space {
             self.fetch_img(env);
         }
     }
-    fn data(&mut self, _sub: &str, res: Result<String, String>, env: &mut Env) {
+    fn data(&mut self, _sub: &str, res: Result<String, String>, _env: &mut Env) {
         let Ok(t) = res else { return };
         let Ok(o) = serde_json::from_str::<Value>(&t) else { return };
         if let Some(kp) = jv_f(&o["kp"]) {

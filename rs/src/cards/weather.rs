@@ -57,6 +57,9 @@ impl Card for Weather {
     fn key(&self) -> String {
         "weather".into()
     }
+    fn refresh(&mut self) {
+        self.next = None;
+    }
     fn tick(&mut self, env: &mut Env) {
         if self.next.is_none() {
             self.publish_sun(env);

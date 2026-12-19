@@ -33,6 +33,9 @@ impl Card for Rates {
     fn title(&self) -> Option<String> {
         Some(self.title.clone())
     }
+    fn refresh(&mut self) {
+        self.next = None;
+    }
     fn tick(&mut self, env: &mut Env) {
         if self.next.map_or(true, |n| env.now >= n) {
             self.next = Some(env.now + chrono::Duration::minutes(env.cfg.i("ratesMinutes", 60).max(10)));
