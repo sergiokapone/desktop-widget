@@ -475,6 +475,8 @@ impl App {
     }
 
     fn z(&self, after: HWND) {
+        // над меню робочого столу (ПКМ по столу) не піднімаємось: ставимо віджет відразу під меню
+        let after = if after == HWND_TOPMOST { shell::top_menu().unwrap_or(after) } else { after };
         for hw in &self.wins {
             unsafe {
                 let _ = SetWindowPos(*hw, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);

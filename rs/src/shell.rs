@@ -477,3 +477,22 @@ pub fn system_light() -> bool {
         r.is_ok() && v != 0
     }
 }
+
+/// Найвищий видимий контекстний/системний пункт меню (#32768), якщо є: віджет не має перекривати меню робочого столу
+pub fn top_menu() -> Option<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> windows::core::BOOL {
+        let mut cls = [0u16; 16];
+        let n = GetClassNameW(h, &mut cls) as usize;
+        if String::from_utf16_lossy(&cls[..n]) == "#32768" && IsWindowVisible(h).as_bool() {
+            *(lp.0 as *mut Option<HWND>) = Some(h);
+            return windows::core::BOOL(0);
+        }
+        windows::core::BOOL(1)
+    }
+    let mut found: Option<HWND> = None;
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut found as *mut _ as isize));
+    }
+    found
+}
