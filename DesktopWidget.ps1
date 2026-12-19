@@ -1080,7 +1080,7 @@ function Update-Procs {
 }
 
 # ---------------- наука цього дня (uk.wikipedia onthisday, без ключа; фільтр за науковими словами й професіями) ----------------
-$hsYear = TB '' 12 'SemiBold' '#FFB547'; $hsText = TB '' 10 'Normal'; $hsText.TextWrapping = 'Wrap'
+$hsYear = TB '' 12 'SemiBold' '#FFB547'; $hsText = TB '' 10 'Normal'; $hsText.TextWrapping = 'Wrap'; $hsText.TextTrimming = 'WordEllipsis'; $hsText.VerticalAlignment = 'Top'
 $hsBody = [StackPanel]::new(); [void]$hsBody.Children.Add($hsYear); [void]$hsBody.Children.Add($hsText)
 Add-ExtraCard 'hist' 'Наука цього дня' $hsBody
 $script:histItems = @(); $script:histIdx = 0
@@ -1113,6 +1113,15 @@ $script:extraHandlers['hist'] = {
     }
     $script:histItems = @($items | Select-Object -First 16)
     $script:histIdx = 0
+    # висота тексту стала (за найдовшим фрагментом, максимум 6 рядків): інакше кожні 25 с картка міняє висоту, а з нею масштаб усього віджета
+    try {
+        $w = $(if ($hsText.ActualWidth -gt 20) { $hsText.ActualWidth } else { [double]$cfg.width - 20 })
+        $hsText.Height = [double]::NaN; $hsText.Text = 'Аб'; $hsText.Measure([System.Windows.Size]::new($w, [double]::PositiveInfinity)); $lh = $hsText.DesiredSize.Height
+        $mh = $lh
+        foreach ($it2 in $script:histItems) { $hsText.Text = [string]$it2.short; $hsText.Measure([System.Windows.Size]::new($w, [double]::PositiveInfinity)); if ($hsText.DesiredSize.Height -gt $mh) { $mh = $hsText.DesiredSize.Height } }
+        $hsText.Height = [Math]::Min($mh, $lh * 6)
+    }
+    catch { Log "hist height: $($_.Exception.Message)" }
     $script:extraCards['hist'][2].Text = 'Наука цього дня · ' + (Get-Date).ToString('d MMMM', $ukc)
     if ($script:histItems.Count) { Step-History $false } else { $hsYear.Text = ''; $hsText.Text = 'На цю дату в науці нічого відомого не знайшлось.' }
 }
@@ -2407,8 +2416,29 @@ function Get-MirrorCursor($tg) {
     return [System.Windows.Input.Cursors]::Arrow
 }
 $script:mirrors = [System.Collections.ArrayList]::new(); $script:mirrorHandles = @()
-function Update-Mirrors {
+function Update-Mirrors([switch]$Resize) {
     try {
+        # лише розмір змінився: підганяємо наявні вікна дублікатів замість закрити й створити (мигтіння)
+        if ($Resize -and $script:mirrors.Count -gt 0 -and [bool]$cfg.mirror -and $script:hwnd -and -not $script:editMode) {
+            $dpi = [VisualTreeHelper]::GetDpi($win).DpiScaleX
+            $cur = [System.Windows.Forms.Screen]::FromHandle($script:hwnd)
+            $others = @([System.Windows.Forms.Screen]::AllScreens | Where-Object { $_.DeviceName -ne $cur.DeviceName })
+            if ($others.Count -eq $script:mirrors.Count) {
+                $relX = [int]($win.Left * $dpi) - $cur.WorkingArea.Left; $relY = [int]($win.Top * $dpi) - $cur.WorkingArea.Top
+                $wpx = [int]($win.ActualWidth * $dpi); $hpx = [int]($win.ActualHeight * $dpi)
+                $sc = $RootPanel.LayoutTransform.Value.M11
+                $za = $(if ($script:deskUp) { [IntPtr](-1) } else { [IntPtr]1 })
+                for ($i = 0; $i -lt $others.Count; $i++) {
+                    $wa = $others[$i].WorkingArea
+                    $x = [int][Math]::Max($wa.Left, [Math]::Min($wa.Left + $relX, $wa.Right - $wpx)); $y = [int][Math]::Max($wa.Top, [Math]::Min($wa.Top + $relY, $wa.Bottom - $hpx))
+                    $mw = $script:mirrors[$i]
+                    $mw.Content.Width = $RootPanel.ActualWidth * $sc; $mw.Content.Height = $RootPanel.ActualHeight * $sc
+                    $mw.Width = $win.ActualWidth; $mw.Height = $win.ActualHeight
+                    [void][DW]::SetWindowPos($script:mirrorHandles[$i], $za, $x, $y, $wpx, $hpx, 0x10)
+                }
+                return
+            }
+        }
         foreach ($m in $script:mirrors) { $m.Close() }
         $script:mirrors.Clear(); $script:mirrorHandles = @()
         if (-not [bool]$cfg.mirror -or -not $script:hwnd -or $script:editMode) { return }
@@ -2516,8 +2546,24 @@ function Update-ColFill {
     }
     $changed
 }
+$script:cardH = $null
+function Log-CardDelta {
+    try {
+        $cur = @{}
+        foreach ($k in $script:cardMap.Keys) { $c = $script:cardMap[$k][1]; if ($c.Visibility -eq 'Visible') { $cur[$k] = [int]$c.ActualHeight } }
+        if ($script:cardH) {
+            $d = @()
+            foreach ($k in $cur.Keys) { if (-not $script:cardH.ContainsKey($k)) { $d += "+$k" } elseif ($script:cardH[$k] -ne $cur[$k]) { $d += "$k $($script:cardH[$k])->$($cur[$k])" } }
+            foreach ($k in $script:cardH.Keys) { if (-not $cur.ContainsKey($k)) { $d += "-$k" } }
+            if ($d) { Log "fit-why: $($d -join '; ')" }
+        }
+        $script:cardH = $cur
+    }
+    catch { }
+}
 function Update-Fit {
     if (-not $script:hwnd) { return }
+    Log-CardDelta
     $dpi = [VisualTreeHelper]::GetDpi($win).DpiScaleX
     $wa = [System.Windows.Forms.Screen]::FromHandle($script:hwnd).WorkingArea
     if ($isH) {
@@ -2543,7 +2589,10 @@ function Update-Fit {
         $win.Width = (Get-WinWidth) * $old; $win.UpdateLayout()
         $hpx = [int]($RootPanel.ActualHeight * $dpi)
         $availH = $wa.Bottom - [int]($win.Top * $dpi) - [int](14 * $dpi)
-        $sc = $(if ($hpx -gt $availH -and $availH -gt 300) { $availH / $hpx } else { 1.0 })
+        $ideal = $(if ($hpx -gt $availH -and $availH -gt 300) { $availH / $hpx } else { 1.0 })
+        # масштаб кроками по 2 %, і не росте назад через дрібниці (менше 4 %): інакше кожен рядок у картці "дихає" всім віджетом
+        $sc = $(if ($ideal -ge 1.0) { 1.0 } else { [Math]::Floor($ideal * 50) / 50 })
+        if ($old -le $ideal + 0.0005 -and ($sc - $old) -lt 0.04) { $sc = $old }
         if ([Math]::Abs($sc - $old) -gt 0.001) {
             $RootPanel.LayoutTransform = $(if ($sc -lt 1) { [ScaleTransform]::new($sc, $sc) } else { [Transform]::Identity })
             $win.Width = (Get-WinWidth) * $sc; $win.UpdateLayout()
@@ -2563,9 +2612,11 @@ function Update-Fit {
 $script:fitH = 0
 # зміна висоти лише лівої колонки (прийшов новий текст тощо): перерахувати заповнення
 $script:fillBusy = $false
-$colFillHandler = { if ($script:placed -and -not $isH -and -not $script:fillBusy) { $script:fillBusy = $true; [void]$win.Dispatcher.BeginInvoke([Action] { try { if (Update-ColFill) { Update-Mirrors } } finally { $script:fillBusy = $false } }) } }
+$colFillHandler = { if ($script:placed -and -not $isH -and -not $script:fillBusy) { $script:fillBusy = $true; [void]$win.Dispatcher.BeginInvoke([Action] { try { if (Update-ColFill) { Update-Mirrors -Resize } } finally { $script:fillBusy = $false } }) } }
 $Stack2.add_SizeChanged($colFillHandler); $Stack.add_SizeChanged($colFillHandler)
-$RootPanel.add_SizeChanged({ if ($script:placed -and -not $script:inFit -and [Math]::Abs($RootPanel.ActualHeight - $script:fitH) -gt 1) { [void]$win.Dispatcher.BeginInvoke([Action] { Update-Fit; Update-Mirrors }) } })
+# список подій у календарі то порожній, то на 4-5 рядків: тримаємо найбільшу висоту, щоб колонка (і масштаб) не стрибали
+$EventList.add_SizeChanged({ if ($EventList.ActualHeight -gt $EventList.MinHeight + 0.5) { $EventList.MinHeight = $EventList.ActualHeight } })
+$RootPanel.add_SizeChanged({ if ($script:placed -and -not $script:inFit -and [Math]::Abs($RootPanel.ActualHeight - $script:fitH) -gt 1) { [void]$win.Dispatcher.BeginInvoke([Action] { Update-Fit; Update-Mirrors -Resize }) } })
 # ---------- посадка на робочий стіл ----------
 $script:placed = $false
 $win.Add_ContentRendered({
