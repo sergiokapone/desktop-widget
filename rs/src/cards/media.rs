@@ -234,6 +234,8 @@ pub struct Media {
     playing: bool,
     prev_on: bool,
     next_on: bool,
+    // оптимістичний стан після кліку: SMTC/AIMP оновлюються із запізненням, тому до підтвердження (або 2,5 с) показуємо бажаний
+    want: Option<(bool, std::time::Instant)>,
 }
 
 impl Media {
@@ -256,6 +258,19 @@ impl Media {
             playing: false,
             prev_on: true,
             next_on: true,
+            want: None,
+        }
+    }
+    /// фактичний стан відтворення з урахуванням щойно натиснутої кнопки
+    fn eff(&mut self, actual: bool) -> bool {
+        match self.want {
+            Some((w, t)) if w != actual && std::time::Instant::now() < t => w,
+            Some((w, t)) if w == actual || std::time::Instant::now() >= t => {
+                let _ = (w, t);
+                self.want = None;
+                actual
+            }
+            _ => actual,
         }
     }
     fn stop_helper(&mut self) {
@@ -342,10 +357,11 @@ impl Media {
                     self.pos = None;
                     self.app = "AIMP".into();
                 }
-                self.playing = st == 2;
+                let pl = self.eff(st == 2);
+                self.playing = pl;
                 self.prev_on = true;
                 self.next_on = true;
-                self.head = if st == 2 { "Зараз грає" } else { "На паузі" }.into();
+                self.head = if pl { "Зараз грає" } else { "На паузі" }.into();
                 self.visible = true;
                 return;
             }
@@ -369,10 +385,11 @@ impl Media {
         self.artist = o.artist.clone();
         self.app = app_label(&o.app);
         self.pos = None;
-        self.playing = o.playing;
+        let pl = self.eff(o.playing);
+        self.playing = pl;
         self.prev_on = o.prev;
         self.next_on = o.next;
-        self.head = if o.playing { "Зараз грає" } else { "На паузі" }.into();
+        self.head = if pl { "Зараз грає" } else { "На паузі" }.into();
         self.visible = true;
     }
 }
@@ -444,7 +461,10 @@ impl Card for Media {
             1 => self.send("prev", env),
             2 => {
                 self.send("toggle", env);
-                self.playing = !self.playing;
+                let w = !self.playing;
+                self.want = Some((w, std::time::Instant::now() + std::time::Duration::from_millis(2500)));
+                self.playing = w;
+                self.head = if w { "Зараз грає" } else { "На паузі" }.into();
             }
             3 => self.send("next", env),
             _ => {}
