@@ -1,5 +1,5 @@
 # Збирає zip Rust-версії для розповсюдження: ..\dist\DesktopWidget-rs-<дата>.zip (усередині папка DesktopWidget-rs).
-# Один exe + ресурси поруч: config.json створюється з config.example.json при першому запуску.
+# desktop-widget.exe (значок і картинки меню всередині) + config.example.json + SETUP.md. config.json створюється при першому запуску.
 # Без config.json, events.txt, кешів, логів і токенів.
 #   pwsh -File rs\make-zip.ps1          (додайте -NoBuild, щоб не перезбирати)
 param([switch]$NoBuild, [switch]$NoUpx)
@@ -13,7 +13,7 @@ if (-not $NoBuild) {
 }
 $exe = Join-Path $rs 'target\release\desktop-widget.exe'
 if (-not (Test-Path $exe)) { throw "Немає $exe" }
-$files = 'icon.ico', 'config.example.json', 'events.example.txt', 'README.md', 'SETUP.md'
+$files = 'config.example.json', 'SETUP.md'   # значок вбудований в exe, картинки меню теж
 
 $dist = Join-Path $root 'dist'; New-Item -ItemType Directory -Force $dist | Out-Null
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('dwrs-zip-' + [guid]::NewGuid().ToString('N'))
@@ -37,7 +37,6 @@ try {
         if (-not (Test-Path $p)) { throw "Немає файлу: $f" }
         Copy-Item $p $pkg
     }
-    Copy-Item (Join-Path $root 'icons') (Join-Path $pkg 'icons') -Recurse
 
     # запобіжник: у пакеті не має бути ключів і особистих даних
     $bad = Get-ChildItem $pkg -Recurse -File -Include *.ps1, *.json, *.md, *.txt | Select-String -Pattern '"alertToken"\s*:\s*"[^"]+"|calendar\.google\.com/calendar/ical/[^/".\s][^"\s]*/basic\.ics' -List

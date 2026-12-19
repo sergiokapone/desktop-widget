@@ -242,6 +242,32 @@ fn emoji_of(k: &str) -> Option<&'static str> {
     })
 }
 
+/// значки меню вшито в exe (папка icons більше не потрібна; файл у icons поруч з exe має пріоритет)
+fn embedded_icon(code: &str) -> Option<&'static [u8]> {
+    Some(match code {
+        "1f310" => include_bytes!("../../icons/1f310.png"),
+        "1f319" => include_bytes!("../../icons/1f319.png"),
+        "1f343" => include_bytes!("../../icons/1f343.png"),
+        "1f3b5" => include_bytes!("../../icons/1f3b5.png"),
+        "1f4a1" => include_bytes!("../../icons/1f4a1.png"),
+        "1f4b0" => include_bytes!("../../icons/1f4b0.png"),
+        "1f4be" => include_bytes!("../../icons/1f4be.png"),
+        "1f4c5" => include_bytes!("../../icons/1f4c5.png"),
+        "1f4ca" => include_bytes!("../../icons/1f4ca.png"),
+        "1f4dc" => include_bytes!("../../icons/1f4dc.png"),
+        "1f4f1" => include_bytes!("../../icons/1f4f1.png"),
+        "1f4fa" => include_bytes!("../../icons/1f4fa.png"),
+        "1f50b" => include_bytes!("../../icons/1f50b.png"),
+        "1f52c" => include_bytes!("../../icons/1f52c.png"),
+        "1f552" => include_bytes!("../../icons/1f552.png"),
+        "1f6a8" => include_bytes!("../../icons/1f6a8.png"),
+        "2600" => include_bytes!("../../icons/2600.png"),
+        "2699" => include_bytes!("../../icons/2699.png"),
+        "26c5" => include_bytes!("../../icons/26c5.png"),
+        _ => return None,
+    })
+}
+
 /// 16x16 значок для меню з PNG (Twemoji) у папці icons: усереднення при зменшенні, DIB з попередньо множеним альфа
 fn menu_bitmap(dir: &std::path::Path, key: &str) -> Option<HBITMAP> {
     let code = emoji_of(key)?;
@@ -250,7 +276,7 @@ fn menu_bitmap(dir: &std::path::Path, key: &str) -> Option<HBITMAP> {
             return *b;
         }
         let r = (|| unsafe {
-            let pm = match std::fs::read(dir.join(format!("{code}.png"))).ok().and_then(|png| tiny_skia::Pixmap::decode_png(&png).ok()) {
+            let pm = match std::fs::read(dir.join(format!("{code}.png"))).ok().or_else(|| embedded_icon(code).map(|b| b.to_vec())).and_then(|png| tiny_skia::Pixmap::decode_png(&png).ok()) {
                 Some(p) => p,
                 None => stopwatch_icon()?,
             };
