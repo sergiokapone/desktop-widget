@@ -1,13 +1,12 @@
-// Зараз грає: системна медіапанель Windows (через media-helper.ps1 у Windows PowerShell 5.1) і AIMP (власний Remote API)
+// Зараз грає: системна медіапанель Windows (власний WinRT-потік, без PowerShell) і AIMP (власний Remote API)
 use crate::card::*;
 use crate::gfx::*;
 use base64::Engine;
 use chrono::{DateTime, Local};
 use serde_json::Value;
-use std::io::{BufRead, BufReader};
-use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::Arc;
 use tiny_skia as sk;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -105,6 +104,98 @@ fn app_label(a: &str) -> String {
     }
 }
 
+
+// ---------------------------------------------------------------- WinRT: системна медіапанель (SMTC)
+fn smtc_loop(stop: &AtomicBool, cmds: &std::sync::mpsc::Receiver<String>, emit: &dyn Fn(String)) -> Result<(), String> {
+    use windows::Media::Control::*;
+    use windows::Storage::Streams::DataReader;
+    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+    let e = |x: windows::core::Error| x.message();
+    unsafe {
+        let _ = RoInitialize(RO_INIT_MULTITHREADED);
+    }
+    let mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().map_err(e)?.get().map_err(e)?;
+    let (mut last, mut art_key, mut art_try, mut tries) = (String::new(), String::new(), String::new(), 0);
+    while !stop.load(Ordering::Relaxed) {
+        let sess = mgr.GetCurrentSession().ok();
+        while let Ok(c) = cmds.try_recv() {
+            if let Some(s) = &sess {
+                let _ = match c.as_str() {
+                    "toggle" => s.TryTogglePlayPauseAsync().and_then(|o| o.get()),
+                    "next" => s.TrySkipNextAsync().and_then(|o| o.get()),
+                    _ => s.TrySkipPreviousAsync().and_then(|o| o.get()),
+                };
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+        }
+        let mut props = None;
+        let j = match &sess {
+            None => serde_json::json!({ "on": false }),
+            Some(s) => match s.TryGetMediaPropertiesAsync().and_then(|o| o.get()) {
+                Ok(p) => {
+                    let pb = s.GetPlaybackInfo().ok();
+                    let ctl = pb.as_ref().and_then(|x| x.Controls().ok());
+                    let j = serde_json::json!({
+                        "on": true,
+                        "app": s.SourceAppUserModelId().map(|x| x.to_string()).unwrap_or_default(),
+                        "title": p.Title().map(|x| x.to_string()).unwrap_or_default(),
+                        "artist": p.Artist().map(|x| x.to_string()).unwrap_or_default(),
+                        "playing": pb.as_ref().and_then(|x| x.PlaybackStatus().ok()) == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing),
+                        "next": ctl.as_ref().and_then(|c| c.IsNextEnabled().ok()).unwrap_or(false),
+                        "prev": ctl.as_ref().and_then(|c| c.IsPreviousEnabled().ok()).unwrap_or(false),
+                    });
+                    props = Some(p);
+                    j
+                }
+                Err(_) => {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    continue;
+                }
+            },
+        };
+        let line = j.to_string();
+        if line != last {
+            emit(line.clone());
+            last = line;
+        }
+        if j["on"] != true {
+            art_key.clear();
+            art_try.clear();
+            tries = 0;
+        } else if let Some(p) = props {
+            // обкладинку шлемо окремим рядком, коли змінився трек (YouTube віддає її із запізненням - до 8 спроб)
+            let k = format!("{}|{}|{}", j["app"].as_str().unwrap_or(""), j["title"].as_str().unwrap_or(""), j["artist"].as_str().unwrap_or(""));
+            if k != art_key {
+                if k != art_try {
+                    art_try = k.clone();
+                    tries = 0;
+                }
+                if let Ok(th) = p.Thumbnail() {
+                    if tries < 8 {
+                        tries += 1;
+                        let bytes = (|| -> windows::core::Result<Vec<u8>> {
+                            let st = th.OpenReadAsync()?.get()?;
+                            let n = st.Size()? as u32;
+                            let rd = DataReader::CreateDataReader(&st)?;
+                            rd.LoadAsync(n)?.get()?;
+                            let mut buf = vec![0u8; n as usize];
+                            rd.ReadBytes(&mut buf)?;
+                            Ok(buf)
+                        })()
+                        .unwrap_or_default();
+                        if !bytes.is_empty() {
+                            emit(serde_json::json!({ "art": base64::engine::general_purpose::STANDARD.encode(&bytes), "key": k }).to_string());
+                            art_key = k;
+                        }
+                    }
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(700));
+    }
+    Ok(())
+}
+
 fn decode_img(bytes: &[u8]) -> Option<sk::Pixmap> {
     if bytes.starts_with(&[0xFF, 0xD8]) {
         jpeg_to_pixmap(bytes)
@@ -125,9 +216,8 @@ struct Smtc {
 }
 
 pub struct Media {
-    helper: Option<Child>,
+    worker: Option<(Sender<String>, Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
     start_at: DateTime<Local>,
-    cmd_file: PathBuf,
     smtc: Option<Smtc>,
     smtc_art: Option<(String, sk::Pixmap)>,
     src: &'static str, // "", "aimp", "smtc"
@@ -149,9 +239,8 @@ pub struct Media {
 impl Media {
     pub fn new() -> Media {
         Media {
-            helper: None,
+            worker: None,
             start_at: Local::now(),
-            cmd_file: std::env::temp_dir().join(format!("dw-media-cmd-{}.txt", std::process::id())),
             smtc: None,
             smtc_art: None,
             src: "",
@@ -170,44 +259,25 @@ impl Media {
         }
     }
     fn stop_helper(&mut self) {
-        if let Some(mut c) = self.helper.take() {
-            let _ = c.kill();
-            let _ = c.wait();
+        if let Some((_, stop, _)) = self.worker.take() {
+            stop.store(true, Ordering::Relaxed);
         }
-        let _ = std::fs::remove_file(&self.cmd_file);
     }
     fn start_helper(&mut self, env: &Env) {
         self.start_at = env.now + chrono::Duration::seconds(30);
-        let hp = env.root.join("media-helper.ps1");
-        if !hp.exists() {
-            return;
-        }
-        let ps = PathBuf::from(std::env::var("SystemRoot").unwrap_or("C:\\Windows".into())).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
-        let child = Command::new(ps)
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(&hp)
-            .args(["-ParentPid", &std::process::id().to_string(), "-CmdFile"])
-            .arg(&self.cmd_file)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .creation_flags(0x0800_0000)
-            .spawn();
-        match child {
-            Ok(mut c) => {
-                if let Some(out) = c.stdout.take() {
-                    let (tx, wake) = (env.tx.clone(), env.wake);
-                    std::thread::spawn(move || {
-                        for line in BufReader::new(out).lines().map_while(Result::ok) {
-                            let _ = tx.send(Msg { key: "media|line".into(), res: Ok(line), bin: vec![] });
-                            crate::wake(wake);
-                        }
-                    });
-                }
-                self.helper = Some(c);
+        let (ctx, crx) = channel::<String>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, wake, st) = (env.tx.clone(), env.wake, stop.clone());
+        let h = std::thread::spawn(move || {
+            let emit = |line: String| {
+                let _ = tx.send(Msg { key: "media|line".into(), res: Ok(line), bin: vec![] });
+                crate::wake(wake);
+            };
+            if let Err(e) = smtc_loop(&st, &crx, &emit) {
+                emit(serde_json::json!({ "error": e }).to_string());
             }
-            Err(e) => env.log(&format!("media helper: {e}")),
-        }
+        });
+        self.worker = Some((ctx, stop, h));
     }
     fn send(&mut self, c: &str, env: &Env) {
         if self.src == "aimp" {
@@ -218,8 +288,11 @@ impl Media {
             });
             return;
         }
-        if let Err(e) = std::fs::write(&self.cmd_file, c) {
-            env.log(&format!("media cmd: {e}"));
+        match &self.worker {
+            Some((tx, _, _)) => {
+                let _ = tx.send(c.to_string());
+            }
+            None => env.log("media cmd: потік не запущено"),
         }
     }
     fn set_cover_dir(&mut self, dir: &str) {
@@ -325,12 +398,12 @@ impl Card for Media {
             self.stop_helper();
             return;
         }
-        let dead = match &mut self.helper {
-            Some(c) => c.try_wait().map(|s| s.is_some()).unwrap_or(true),
+        let dead = match &self.worker {
+            Some((_, _, h)) => h.is_finished(),
             None => true,
         };
         if dead {
-            self.helper = None;
+            self.worker = None;
             if env.now >= self.start_at {
                 self.start_helper(env);
             }

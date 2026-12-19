@@ -2,7 +2,7 @@
 # Один exe + ресурси поруч: config.json створюється з config.example.json при першому запуску.
 # Без config.json, events.txt, кешів, логів і токенів.
 #   pwsh -File rs\make-zip.ps1          (додайте -NoBuild, щоб не перезбирати)
-param([switch]$NoBuild)
+param([switch]$NoBuild, [switch]$NoUpx)
 $ErrorActionPreference = 'Stop'
 $rs = $PSScriptRoot; $root = Split-Path $rs
 $cargo = (Get-Command cargo -ErrorAction SilentlyContinue).Source
@@ -13,13 +13,25 @@ if (-not $NoBuild) {
 }
 $exe = Join-Path $rs 'target\release\desktop-widget.exe'
 if (-not (Test-Path $exe)) { throw "Немає $exe" }
-$files = 'icon.ico', 'config.example.json', 'events.example.txt', 'media-helper.ps1', 'README.md', 'SETUP.md'
+$files = 'icon.ico', 'config.example.json', 'events.example.txt', 'README.md', 'SETUP.md'
 
 $dist = Join-Path $root 'dist'; New-Item -ItemType Directory -Force $dist | Out-Null
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('dwrs-zip-' + [guid]::NewGuid().ToString('N'))
 $pkg = Join-Path $stage 'DesktopWidget-rs'; New-Item -ItemType Directory -Force $pkg | Out-Null
 try {
-    Copy-Item $exe (Join-Path $pkg 'desktop-widget.exe')
+    $pkgExe = Join-Path $pkg 'desktop-widget.exe'
+    Copy-Item $exe $pkgExe
+    # стиснення UPX (лише копії в пакеті; exe у target не чіпаємо). -NoUpx вимикає: упаковані exe частіше хибно лякають антивіруси
+    if (-not $NoUpx) {
+        $upx = (Get-Command upx -ErrorAction SilentlyContinue).Source
+        if (-not $upx) { $upx = 'D:\Programs\Utility\UPX\upx.exe' }
+        if (Test-Path $upx) {
+            $before = (Get-Item $pkgExe).Length
+            & $upx --best --lzma -q $pkgExe | Out-Null
+            if ($LASTEXITCODE) { Write-Warning 'UPX не стиснув, лишаю exe як є' }
+            else { Write-Host ('UPX: {0:N0} КБ -> {1:N0} КБ' -f ($before / 1KB), ((Get-Item $pkgExe).Length / 1KB)) }
+        } else { Write-Warning 'upx.exe не знайдено, пакую без стиснення' }
+    }
     foreach ($f in $files) {
         $p = Join-Path $root $f
         if (-not (Test-Path $p)) { throw "Немає файлу: $f" }

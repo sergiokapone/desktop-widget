@@ -939,8 +939,11 @@ fn main() {
     let mut dx = 0i32;
     let mut top = false;
     let mut cfg_arg = None;
+    let mut tv_cli = None;
     for a in std::env::args().skip(1) {
-        if let Some(p) = a.strip_prefix("--config=") {
+        if let Some(p) = a.strip_prefix("--tv-key=") {
+            tv_cli = Some(p.to_string());
+        } else if let Some(p) = a.strip_prefix("--config=") {
             cfg_arg = Some(p.to_string());
         } else if a == "top" || a == "--top" {
             top = true;
@@ -954,6 +957,13 @@ fn main() {
         let cfg_path = cfg::find_config(cfg_arg);
         let cfg = cfg::Cfg::load(&cfg_path);
         let root = cfg_path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        // службовий режим: --tv-key=KEY_MUTE[,N] надсилає клавішу телевізору, пише результат у tv-cli.txt поруч із конфігом і виходить
+        if let Some(spec) = tv_cli {
+            let (k, n) = spec.split_once(',').map(|(k, n)| (k.to_string(), n.parse().unwrap_or(1))).unwrap_or((spec.clone(), 1));
+            let r = cards::tv::tv_keys(&cfg.s("tvIp", ""), &cards::tv::token_file(&root), &k, n, 150);
+            let _ = std::fs::write(root.join("tv-cli.txt"), format!("{k} x{n}: {r:?}"));
+            return;
+        }
         let cache = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("cache"))).unwrap_or_else(|| "cache".into());
         let _ = std::fs::create_dir_all(&cache);
         let (tx, rx) = channel();

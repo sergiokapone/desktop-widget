@@ -1,12 +1,11 @@
-// Телевізор Samsung (Tizen): стан через http://<ip>:8001/api/v2/, пульт через tv.ps1 (PowerShell 7).
-// Картка є, лише якщо в config.json задано tvIp і знайдено tv.ps1; видно її, поки телевізор увімкнений.
+// Телевізор Samsung (Tizen): стан через http://<ip>:8001/api/v2/, пульт - власний WebSocket (wss://<ip>:8002), без PowerShell.
+// Картка є, якщо в config.json задано tvIp; видно її, поки телевізор увімкнений. Токен доступу: tv-token.txt поруч із config.json.
 use crate::card::*;
 use crate::gfx::*;
 use chrono::{DateTime, Local};
 use serde_json::Value;
-use std::os::windows::process::CommandExt;
+use std::io::Write as _;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,22 +26,79 @@ pub struct Tv {
     pend: Arc<Mutex<Pending>>,
 }
 
-fn pwsh() -> PathBuf {
-    std::env::var_os("PATH")
-        .and_then(|p| std::env::split_paths(&p).map(|d| d.join("pwsh.exe")).find(|f| f.exists()))
-        .unwrap_or_else(|| PathBuf::from("C:\\Program Files\\PowerShell\\7\\pwsh.exe"))
+/// Надсилає клавіші через wss://ip:8002/api/v2/channels/samsung.remote.control (сертифікат ТВ самопідписаний)
+pub fn tv_keys(ip: &str, token_file: &PathBuf, key: &str, n: u32, delay_ms: u64) -> Result<(), String> {
+    use base64::Engine;
+    use std::net::{TcpStream, ToSocketAddrs};
+    use tungstenite::Message;
+    let token = std::fs::read_to_string(token_file).unwrap_or_default().trim().to_string();
+    let name = base64::engine::general_purpose::STANDARD.encode("Desktop Widget");
+    let url = format!("wss://{ip}:8002/api/v2/channels/samsung.remote.control?name={name}{}", if token.is_empty() { String::new() } else { format!("&token={token}") });
+    let addr = (ip, 8002).to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("адреса")?;
+    let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    // перше підключення: ТВ показує «Дозволити?» і чекає на пульт, тож читаємо довго
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(40)));
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(5)));
+    let tls = native_tls::TlsConnector::builder().danger_accept_invalid_certs(true).danger_accept_invalid_hostnames(true).build().map_err(|e| e.to_string())?;
+    let stream = tls.connect(ip, tcp).map_err(|e| e.to_string())?;
+    let (mut ws, _) = tungstenite::client(url.as_str(), stream).map_err(|e| e.to_string())?;
+    let mut connected = false;
+    for _ in 0..6 {
+        match ws.read() {
+            Ok(Message::Text(t)) => {
+                if let Some(i) = t.find("\"token\"") {
+                    let tok: String = t[i + 8..].chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect();
+                    if !tok.is_empty() && tok != token {
+                        if let Ok(mut f) = std::fs::File::create(token_file) {
+                            let _ = f.write_all(tok.as_bytes());
+                        }
+                    }
+                }
+                if t.contains("ms.channel.connect") {
+                    connected = true;
+                    break;
+                }
+                if t.contains("unauthorized") || t.contains("timeOut") {
+                    return Err(format!("ТВ відхилив: {t}"));
+                }
+            }
+            Ok(_) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    if !connected {
+        return Err("немає ms.channel.connect".into());
+    }
+    for _ in 0..n {
+        let m = format!("{{\"method\":\"ms.remote.control\",\"params\":{{\"Cmd\":\"Click\",\"DataOfCmd\":\"{key}\",\"Option\":\"false\",\"TypeOfRemote\":\"SendRemoteKey\"}}}}");
+        ws.send(Message::Text(m.into())).map_err(|e| e.to_string())?;
+        std::thread::sleep(Duration::from_millis(delay_ms));
+    }
+    let _ = ws.close(None);
+    Ok(())
 }
 
-fn send(ip: &str, script: &PathBuf, key: &str, n: u32) {
+fn send(ip: &str, token_file: &PathBuf, key: &str, n: u32) {
     if key.is_empty() {
         return;
     }
-    let _ = Command::new(pwsh())
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(script)
-        .args(["-Ip", ip, "-Keys", key, "-Repeat", &n.to_string(), "-DelayMs", "150"])
-        .creation_flags(0x0800_0000)
-        .spawn();
+    let (ip, tf, key) = (ip.to_string(), token_file.clone(), key.to_string());
+    std::thread::spawn(move || {
+        if let Err(e) = tv_keys(&ip, &tf, &key, n, 150) {
+            eprintln!("tv: {e}");
+        }
+    });
+}
+
+/// токен: tv-token.txt поруч із config.json; якщо його ще немає, а є в старій папці SamsungTV - беремо звідти
+pub fn token_file(root: &std::path::Path) -> PathBuf {
+    let mut f = root.join("tv-token.txt");
+    if !f.exists() {
+        if let Some(old) = root.parent().map(|p| p.join("SamsungTV").join("tv-token.txt")).filter(|p| p.exists()) {
+            f = old;
+        }
+    }
+    f
 }
 
 pub fn build(env: &Env) -> Option<Box<dyn Card>> {
@@ -50,13 +106,7 @@ pub fn build(env: &Env) -> Option<Box<dyn Card>> {
     if ip.is_empty() {
         return None;
     }
-    let mut script = PathBuf::from(env.cfg.s("tvScript", ""));
-    if script.as_os_str().is_empty() {
-        script = env.root.parent()?.join("SamsungTV").join("tv.ps1");
-    }
-    if !script.exists() {
-        return None;
-    }
+    let script = token_file(&env.root);
     Some(Box::new(Tv { ip, script, next: None, visible: false, name: "Телевізор".into(), info: String::new(), pend: Arc::new(Mutex::new(Pending::default())) }))
 }
 

@@ -14,6 +14,9 @@ base64 = "0.22"
 jpeg-decoder = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+native-tls = "0.2"
+
 [dependencies.windows]
 version = "0.61"
 features = [
@@ -39,6 +42,11 @@ features = [
   "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
+  "Win32_System_WinRT",
+  "Foundation",
+  "Foundation_Collections",
+  "Media_Control",
+  "Storage_Streams",
 ]
 
 [profile.release]
