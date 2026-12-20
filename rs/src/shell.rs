@@ -29,9 +29,18 @@ fn nid(hwnd: HWND) -> NOTIFYICONDATAW {
 
 pub fn tray_add(hwnd: HWND, root: &std::path::Path) {
     unsafe {
-        let ico = root.join("icon.ico");
-        let w = wide(&ico.to_string_lossy());
-        let h = LoadImageW(None, PCWSTR(w.as_ptr()), IMAGE_ICON, 16, 16, LR_LOADFROMFILE).ok().map(|h| HICON(h.0)).or_else(|| LoadIconW(None, IDI_APPLICATION).ok()).unwrap_or_default();
+        // значок вшито в exe (ресурс 1); файл icon.ico поруч - лише запасний шлях
+        let embedded = windows::Win32::System::LibraryLoader::GetModuleHandleW(None)
+            .ok()
+            .and_then(|hi| LoadImageW(Some(hi.into()), PCWSTR(1usize as *const u16), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR).ok())
+            .map(|h| HICON(h.0));
+        let h = embedded
+            .or_else(|| {
+                let w = wide(&root.join("icon.ico").to_string_lossy());
+                LoadImageW(None, PCWSTR(w.as_ptr()), IMAGE_ICON, 16, 16, LR_LOADFROMFILE).ok().map(|h| HICON(h.0))
+            })
+            .or_else(|| LoadIconW(None, IDI_APPLICATION).ok())
+            .unwrap_or_default();
         let mut d = nid(hwnd);
         d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         d.uCallbackMessage = WM_TRAY;

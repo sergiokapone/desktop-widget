@@ -62,7 +62,8 @@
     "EUR",
     "XAU",
     "XAG",
-    "XPT"
+    "XPT",
+    "XPD"
   ],
   "ratesMinutes": 60,
   "lostfilm": [],

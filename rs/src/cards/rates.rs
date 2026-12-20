@@ -41,7 +41,17 @@ impl Card for Rates {
             self.next = Some(env.now + chrono::Duration::minutes(env.cfg.i("ratesMinutes", 60).max(10)));
             env.spawn("rates|", || {
                 let a = crate::card::agent().get("https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?json").call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
-                let cur: Value = serde_json::from_str(&a).map_err(|e| e.to_string())?;
+                let mut cur: Value = serde_json::from_str(&a).map_err(|e| e.to_string())?;
+                // НБУ публікує курс на наступний робочий день наперед (у неділю вже є курс на понеділок);
+                // показуємо курс, чинний СЬОГОДНІ, а не завтрашній
+                let today = chrono::Local::now().date_naive();
+                let pub_date = cur[0]["exchangedate"].as_str().and_then(|s| NaiveDate::parse_from_str(s, "%d.%m.%Y").ok());
+                if pub_date.map_or(false, |d| d > today) {
+                    let url = format!("https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?json&date={}", today.format("%Y%m%d"));
+                    if let Some(v) = crate::card::agent().get(&url).call().ok().and_then(|r| r.into_string().ok()).and_then(|s| serde_json::from_str::<Value>(&s).ok()).filter(|v| v.as_array().map_or(false, |a| !a.is_empty())) {
+                        cur = v;
+                    }
+                }
                 let d = cur[0]["exchangedate"].as_str().and_then(|s| NaiveDate::parse_from_str(s, "%d.%m.%Y").ok()).map(|d| (d - chrono::Duration::days(1)).format("%Y%m%d").to_string());
                 let prev = match d {
                     Some(d) => crate::card::agent().get(&format!("https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?json&date={d}")).call().ok().and_then(|r| r.into_string().ok()).and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or(Value::Null),
