@@ -204,6 +204,7 @@ pub fn card_name(k: &str) -> String {
         "media" => "Зараз грає",
         "tv" => "Телевізор",
         "timer" => "Таймер",
+        "rec" => "Запис екрана",
         "phone" => return if k == "phone" { "Телефон".to_string() } else { format!("Телефон {}", &k[5..]) },
         _ => return k.to_string(),
     }
@@ -230,6 +231,18 @@ fn stopwatch_icon() -> Option<tiny_skia::Pixmap> {
     let hand = PathBuilder::from_rect(Rect::from_xywh(30.0, 22.0, 4.0, 17.0)?);
     fill(&mut pm, &hand, (0xE5, 0x40, 0x2D));
     fill(&mut pm, &circle(32.0, 38.0, 4.0)?, (0xE5, 0x40, 0x2D));
+    Some(pm)
+}
+
+fn rec_icon() -> Option<tiny_skia::Pixmap> {
+    use tiny_skia::*;
+    let mut pm = Pixmap::new(64, 64)?;
+    let mut p = Paint::default();
+    p.anti_alias = true;
+    p.set_color_rgba8(0x55, 0x6B, 0x82, 255);
+    pm.fill_path(&PathBuilder::from_circle(32.0, 32.0, 28.0)?, &p, FillRule::Winding, Transform::identity(), None);
+    p.set_color_rgba8(0xE5, 0x40, 0x2D, 255);
+    pm.fill_path(&PathBuilder::from_circle(32.0, 32.0, 19.0)?, &p, FillRule::Winding, Transform::identity(), None);
     Some(pm)
 }
 
@@ -261,6 +274,7 @@ fn emoji_of(k: &str) -> Option<&'static str> {
         "media" => "1f3b5",
         "tv" => "1f4fa",
         "timer" => "23f1",
+        "rec" => "rec",
         _ => return None,
     })
 }
@@ -301,6 +315,7 @@ fn menu_bitmap(dir: &std::path::Path, key: &str) -> Option<HBITMAP> {
         let r = (|| unsafe {
             let pm = match std::fs::read(dir.join(format!("{code}.png"))).ok().or_else(|| embedded_icon(code).map(|b| b.to_vec())).and_then(|png| tiny_skia::Pixmap::decode_png(&png).ok()) {
                 Some(p) => p,
+                None if code == "rec" => rec_icon()?,
                 None => stopwatch_icon()?,
             };
             let (sw, sh) = (pm.width() as usize, pm.height() as usize);

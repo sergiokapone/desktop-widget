@@ -48,6 +48,7 @@
     "media": true,
     "tv": true,
     "timer": true,
+    "rec": true,
     "lostfilm": true,
     "arxiv": true
   },

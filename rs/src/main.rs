@@ -106,6 +106,7 @@ struct App {
     pending_menu: bool,                  // меню з кнопки «⋯» відкриваємо при відпусканні кнопки миші
     last_sec: u32,
     frames: u64,
+    part: Option<usize>, // наступний render() можна обмежити однією карткою (швидка анімація, напр. рівень мікрофона)
     born: Instant,
     top: bool,
     stamp: Option<std::time::SystemTime>,
@@ -526,7 +527,27 @@ impl App {
         self.ensure_surface(wpx, hpx);
         self.cv.s = s;
         self.cv.hover = self.hover;
-        self.cv.clear();
+        let part = self.part.take().filter(|&pi| self.can_partial(pi, &placed, wpx, hpx, s));
+        let mut dirty_rect: Option<(i32, i32, i32, i32)> = None;
+        if let Some(pi) = part {
+            // частковий кадр: очищаємо лише прямокутник картки (разом з її тінню) і малюємо тільки її
+            if let Some(p) = placed.iter().find(|p| p.idx == pi) {
+                let x0 = (((p.x - 1.0) * s).floor().max(0.0)) as i32;
+                let y0 = ((p.y * s).floor().max(0.0)) as i32;
+                let x1 = (((p.x + p.w + 1.0) * s).ceil().min(wpx as f32)) as i32;
+                let y1 = (((p.y + p.h + 3.0) * s).ceil().min(hpx as f32)) as i32;
+                let stride = wpx as usize * 4;
+                let data = self.cv.pm.data_mut();
+                for row in y0..y1 {
+                    let o = row as usize * stride;
+                    data[o + x0 as usize * 4..o + x1 as usize * 4].fill(0);
+                }
+                self.cv.hits.retain(|h| h.card != pi);
+                dirty_rect = Some((x0, y0, x1, y1));
+            }
+        } else {
+            self.cv.clear();
+        }
         let light = self.light();
         if self.ghost {
             // порожня крайня ліва колонка: ціль для скидання картки
@@ -543,6 +564,9 @@ impl App {
             self.cv.text(&gt, "Нова колонка: перетягніть картку сюди", 12.0, (hl - th) / 2.0, gw - 24.0);
         }
         for p in &placed {
+            if part.is_some() && part != Some(p.idx) {
+                continue;
+            }
             let warn = self.cards[p.idx].warn();
             if !p.ch.plain {
                 self.cv.light = false;
@@ -637,7 +661,7 @@ impl App {
                 }
             }
         }
-        if self.peek.is_some() {
+        if part.is_none() && self.peek.is_some() {
             // тонка рамка: віджет піднято тимчасово
             self.cv.ox = 0.0;
             self.cv.oy = 0.0;
@@ -645,10 +669,12 @@ impl App {
             self.cv.rect_line(0.75, 0.75, self.wpx as f32 / self.cv.s - 1.5, self.hpx as f32 / self.cv.s - 1.5, 11.0, hex(if light { "#661767C2" } else { "#5547A8FF" }), 1.5);
             self.cv.card = 0;
         }
-        self.draw_actions(light);
-        self.draw_undo(light);
+        if part.is_none() {
+            self.draw_actions(light);
+            self.draw_undo(light);
+        }
         // панель кнопок: у спокої лише тонка «ручка» по верхньому краю; розкривається, коли курсор біля верхнього краю справа
-        if self.inside && self.env.cfg.b("hoverBar", true) && self.cdrag.is_none() && self.drag.is_none() {
+        if part.is_none() && self.inside && self.env.cfg.b("hoverBar", true) && self.cdrag.is_none() && self.drag.is_none() {
             let sc = self.cv.s;
             let lw = self.wpx as f32 / sc;
             let (bw, n) = (20.0f32, 3);
@@ -692,13 +718,35 @@ impl App {
             self.cv.card = 0;
         }
         self.placed = placed;
-        unsafe { self.present() };
+        unsafe { self.present(dirty_rect) };
     }
 
-    unsafe fn present(&mut self) {
+    /// чи можна перемалювати лише одну картку: нічого, крім неї, не змінилося і поверх карток немає накладок
+    fn can_partial(&self, pi: usize, placed: &[Placed], wpx: i32, hpx: i32, s: f32) -> bool {
+        let quiet = self.peek.is_none()
+            && self.cdrag.is_none()
+            && self.drag.is_none()
+            && !self.edit
+            && !self.ghost
+            && self.undo.is_none()
+            && self.card_hover.is_none()
+            && self.flash.map_or(true, |f| f.1.elapsed().as_millis() >= 1600);
+        if !quiet || self.bits.is_null() || self.frames == 0 || wpx != self.wpx || hpx != self.hpx || (s - self.cv.s).abs() > 1e-6 || placed.len() != self.placed.len() {
+            return false;
+        }
+        let same = placed.iter().zip(self.placed.iter()).all(|(a, b)| a.idx == b.idx && a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h);
+        let Some(p) = placed.iter().find(|p| p.idx == pi) else { return false };
+        same && (!self.inside || p.y * s > 60.0)
+    }
+
+    unsafe fn present(&mut self, dirty: Option<(i32, i32, i32, i32)>) {
         let src = self.cv.pm.data();
         let dst = std::slice::from_raw_parts_mut(self.bits, src.len());
-        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        let (r0, r1) = match dirty {
+            Some((_, y0, _, y1)) => ((y0 as usize * self.wpx as usize * 4).min(src.len()), (y1 as usize * self.wpx as usize * 4).min(src.len())),
+            None => (0, src.len()),
+        };
+        for (d, s) in dst[r0..r1].chunks_exact_mut(4).zip(src[r0..r1].chunks_exact(4)) {
             d[0] = s[2];
             d[1] = s[1];
             d[2] = s[0];
@@ -710,7 +758,24 @@ impl App {
         for (i, hw) in self.wins.iter().enumerate() {
             let (x, y) = self.win_pos(i, self.wpx, self.hpx);
             let pt = POINT { x, y };
-            let _ = UpdateLayeredWindow(*hw, None, Some(&pt), Some(&size), Some(self.memdc), Some(&src_pt), COLORREF(0), Some(&blend), ULW_ALPHA);
+            if let Some((x0, y0, x1, y1)) = dirty {
+                let rc = RECT { left: x0, top: y0, right: x1, bottom: y1 };
+                let info = UPDATELAYEREDWINDOWINFO {
+                    cbSize: std::mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                    hdcDst: HDC::default(),
+                    pptDst: &pt,
+                    psize: &size,
+                    hdcSrc: self.memdc,
+                    pptSrc: &src_pt,
+                    crKey: COLORREF(0),
+                    pblend: &blend,
+                    dwFlags: ULW_ALPHA,
+                    prcDirty: &rc,
+                };
+                let _ = UpdateLayeredWindowIndirect(*hw, &info);
+            } else {
+                let _ = UpdateLayeredWindow(*hw, None, Some(&pt), Some(&size), Some(self.memdc), Some(&src_pt), COLORREF(0), Some(&blend), ULW_ALPHA);
+            }
         }
         self.frames += 1;
     }
@@ -1160,7 +1225,7 @@ impl App {
         if let Some(d) = &mut self.drag {
             d.moved = moved;
         }
-        unsafe { self.present() };
+        unsafe { self.present(None) };
     }
 
     fn drag_end(&mut self) {
@@ -1314,7 +1379,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     app.last_sec = now.second();
                     app.do_tick();
                     app.render();
-                } else if app.cards.iter_mut().fold(false, |a, c| c.dirty() | a) {
+                } else if {
+                    let dirt: Vec<usize> = (0..app.cards.len()).filter(|&i| app.cards[i].dirty()).collect();
+                    if dirt.len() == 1 {
+                        app.part = Some(dirt[0]);
+                    }
+                    !dirt.is_empty()
+                } {
                     app.render();
                 } else if app.flash.map_or(false, |f| f.1.elapsed().as_millis() < 1600) {
                     app.render();
@@ -1630,6 +1701,7 @@ fn main() {
             pending_menu: false,
             last_sec: 99,
             frames: 0,
+            part: None,
             born,
             top,
             stamp: None,

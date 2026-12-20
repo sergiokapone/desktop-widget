@@ -16,6 +16,7 @@ pub mod net;
 pub mod phone;
 pub mod procs;
 pub mod rates;
+pub mod rec;
 pub mod space;
 pub mod timer;
 pub mod tv;
@@ -48,5 +49,6 @@ pub fn build(env: &Env) -> Vec<Box<dyn Card>> {
     v.push(Box::new(media::Media::new()));
     v.extend(tv::build(env));
     v.push(Box::new(timer::Timer::new()));
+    v.push(Box::new(rec::Rec::new(env)));
     v
 }
