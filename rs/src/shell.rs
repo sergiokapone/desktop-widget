@@ -361,6 +361,7 @@ pub struct MenuState {
     pub drives_show: String,
     pub led_mode: String,
     pub update: Option<String>, // версія, яка чекає встановлення
+    pub far_empty: bool,        // крайня ліва колонка порожня: у списку з'являється місце для скидання
 }
 
 pub const ID_EDIT: usize = 1;
@@ -372,6 +373,9 @@ pub const ID_RESTART: usize = 6;
 pub const ID_EXIT: usize = 7;
 pub const ID_SHOW: usize = 100; // + індекс
 pub const ID_LIST: usize = 200; // 200 all, 201 removable
+pub const ID_MOVE: usize = 600; // пункт списку віджетів перетягнули в іншу колонку (дані в MOVE_*)
+pub const ID_NEWCOL: usize = 601;
+pub const ID_HDR: usize = 700; // заголовки колонок у списку (неактивні), 700..709
 pub const ID_THEME: usize = 500; // 500 авто, 501 темна, 502 світла
 pub const ID_REFRESH: usize = 8;
 pub const ID_UPDATE: usize = 10;
@@ -382,6 +386,116 @@ pub const ID_ACTIONS: usize = 11;
 pub const ID_MON: usize = 400; // 400 дублювати, 401.. монітори
 pub const ID_MODE: usize = 300; // 300 вертикальний, 301 горизонтальний
 pub const ID_LED: usize = 210; // 210 all, 211 removable, 212 off
+
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+/// пункт списку віджетів, який зараз тягнуть (ідентифікатор меню), або -1
+static DRAG_SRC: AtomicIsize = AtomicIsize::new(-1);
+/// над чим відпущено: індекс картки, -2 = нова колонка, -1 = ні над чим
+static DRAG_DST: AtomicIsize = AtomicIsize::new(-1);
+static DRAG_AFTER: AtomicBool = AtomicBool::new(false);
+
+/// Результат перетягування: (що, куди, після цілі?); -2 = у нову крайню ліву колонку
+pub fn take_move() -> Option<(usize, isize, bool)> {
+    let s = DRAG_SRC.swap(-1, Ordering::SeqCst);
+    let d = DRAG_DST.swap(-1, Ordering::SeqCst);
+    if s < 0 || d == -1 {
+        return None;
+    }
+    Some((s as usize - ID_SHOW, d, DRAG_AFTER.load(Ordering::SeqCst)))
+}
+
+/// WM_MENUDRAG: користувач почав тягнути пункт меню (меню з MNS_DRAGDROP)
+pub fn on_menu_drag(wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        let id = GetMenuItemID(HMENU(lp.0 as *mut core::ffi::c_void), wp.0 as i32) as usize;
+        if (ID_SHOW..ID_SHOW + 100).contains(&id) {
+            DRAG_SRC.store(id as isize, Ordering::SeqCst);
+            DRAG_DST.store(-1, Ordering::SeqCst);
+        }
+    }
+    LRESULT(0) // MND_CONTINUE
+}
+
+unsafe extern "system" fn line_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    DefWindowProcW(h, m, w, l)
+}
+
+/// Акцентний колір Windows (COLORREF 0x00BBGGRR); запасний - #0078D4
+fn accent() -> u32 {
+    use windows::Win32::System::Registry::*;
+    unsafe {
+        let mut v = 0u32;
+        let mut n = 4u32;
+        let r = RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent"), w!("AccentColorMenu"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut core::ffi::c_void), Some(&mut n));
+        if r.is_ok() && v & 0x00FF_FFFF != 0 {
+            v & 0x00FF_FFFF // реєстр зберігає ABGR, тож молодші 24 біти - вже BBGGRR
+        } else {
+            0x00D4_7800
+        }
+    }
+}
+
+/// Накладка поверх меню: суцільна лінія вставки (alpha = 255) або напівпрозора заливка цільового пункту
+unsafe fn make_overlay(alpha: u8, color: u32) -> HWND {
+    let hinst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap();
+    let name = if alpha == 255 { w!("DesktopWidgetDropLine") } else { w!("DesktopWidgetDropFill") };
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(line_proc),
+        hInstance: hinst.into(),
+        lpszClassName: name,
+        hbrBackground: CreateSolidBrush(COLORREF(color)),
+        ..Default::default()
+    };
+    RegisterClassExW(&wc);
+    let mut ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+    if alpha != 255 {
+        ex |= WS_EX_LAYERED;
+    }
+    let h = CreateWindowExW(ex, name, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinst.into()), None).unwrap_or_default();
+    if alpha != 255 && !h.0.is_null() {
+        let _ = SetLayeredWindowAttributes(h, COLORREF(0), alpha, LWA_ALPHA);
+    }
+    h
+}
+
+struct Drop {
+    dst: isize,
+    after: bool,
+    rc: RECT,   // пункт під курсором
+    line_y: i32, // де малювати лінію вставки
+}
+
+/// Що під курсором у списку
+unsafe fn drop_at(menu: HMENU, src: isize) -> Option<Drop> {
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    let mut idx = MenuItemFromPoint(None, menu, pt);
+    if idx < 0 {
+        return None;
+    }
+    let mut id = GetMenuItemID(menu, idx) as usize;
+    let mut hdr = false;
+    if id == 0 || (ID_HDR..ID_HDR + 10).contains(&id) {
+        // розділювач або заголовок колонки: скидання на початок цієї колонки (перший пункт під ним)
+        idx += 1;
+        id = GetMenuItemID(menu, idx) as usize;
+        hdr = true;
+    }
+    let mut rc = RECT::default();
+    let _ = GetMenuItemRect(None, menu, idx as u32, &mut rc);
+    if rc.right <= rc.left {
+        return None;
+    }
+    if id == ID_NEWCOL {
+        return Some(Drop { dst: -2, after: true, rc, line_y: rc.bottom });
+    }
+    if !(ID_SHOW..ID_SHOW + 100).contains(&id) || id as isize == src {
+        return None;
+    }
+    let after = !hdr && pt.y > (rc.top + rc.bottom) / 2;
+    Some(Drop { dst: (id - ID_SHOW) as isize, after, rc, line_y: if after { rc.bottom } else { rc.top } })
+}
 
 /// Показує меню біля курсора; повертає вибраний пункт (0 - нічого)
 pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
@@ -419,14 +533,37 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         let shows = CreatePopupMenu().unwrap();
         let mut prev_col: Option<u8> = None;
         for (idx, k, label, on, col) in st.keys.iter() {
-            if prev_col.map_or(false, |p| p != *col) {
-                sep(shows);
+            let slot = if st.horiz { (*col).min(1) } else { *col };
+            if prev_col != Some(slot) {
+                if prev_col.is_some() {
+                    sep(shows);
+                }
+                let name = match (st.horiz, slot) {
+                    (true, 0) => "Верхній ряд",
+                    (true, _) => "Нижній ряд",
+                    (false, 0) => "Права колонка",
+                    (false, 1) => "Ліва колонка",
+                    _ => "Крайня ліва колонка",
+                };
+                let w = wide(name);
+                let _ = AppendMenuW(shows, MF_STRING | MF_GRAYED, ID_HDR + slot as usize, PCWSTR(w.as_ptr()));
             }
-            prev_col = Some(*col);
-            add_ico(shows, ID_SHOW + idx, label, *on, k);
+            prev_col = Some(slot);
+            add_ico(shows, ID_SHOW + idx, &format!("{label}   "), *on, k);
         }
+        if st.far_empty && !st.horiz {
+            sep(shows);
+            let w = wide("\u{2B05}  Нова колонка: тягніть сюди");
+            let _ = AppendMenuW(shows, MF_STRING | MF_GRAYED, ID_NEWCOL, PCWSTR(w.as_ptr()));
+        }
+        sep(shows);
+        let w = wide("Тягніть пункт, щоб змінити колонку");
+        let _ = AppendMenuW(shows, MF_STRING | MF_GRAYED, ID_HDR + 9, PCWSTR(w.as_ptr()));
+        let mi = MENUINFO { cbSize: std::mem::size_of::<MENUINFO>() as u32, fMask: MIM_STYLE, dwStyle: MNS_DRAGDROP, ..Default::default() };
+        let _ = SetMenuInfo(shows, &mi);
+        let _ = SetMenuInfo(m, &mi);
         if st.only_shows {
-            let (pt, r) = track(hwnd, shows, st.pos);
+            let (pt, r) = track(hwnd, shows, st.pos, Some(shows));
             let _ = DestroyMenu(shows);
             let _ = DestroyMenu(m);
             return (r, pt);
@@ -474,26 +611,31 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         add(m, ID_UPDATE, &format!("Перевірити оновлення (v{})", crate::update::VERSION), false);
         sep(m);
         add(m, ID_EXIT, "Вийти", false);
-        let (pt, r) = track(hwnd, m, st.pos);
+        let (pt, r) = track(hwnd, m, st.pos, Some(shows));
         let _ = DestroyMenu(m);
         (r, pt)
     }
 }
 
 /// Показує меню в точці (за замовчуванням біля курсора); повертає (лівий верх останнього відкритого вікна меню, пункт)
-unsafe fn track(hwnd: HWND, m: HMENU, pos: Option<(i32, i32)>) -> ((i32, i32), usize) {
-    use std::sync::atomic::{AtomicBool, Ordering};
+unsafe fn track(hwnd: HWND, m: HMENU, pos: Option<(i32, i32)>, shows: Option<HMENU>) -> ((i32, i32), usize) {
     use std::sync::Arc;
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
     if let Some((x, y)) = pos {
         pt = POINT { x, y };
     }
-    // поки меню відкрите, стежимо за його вікнами (#32768): після кліку треба знати, де стояло підменю
+    // поки меню відкрите, стежимо за його вікнами (#32768): після кліку треба знати, де стояло підменю;
+    // заодно, коли тягнуть пункт списку віджетів, малюємо лінію вставки й запам'ятовуємо ціль
+    DRAG_SRC.store(-1, Ordering::SeqCst);
+    DRAG_DST.store(-1, Ordering::SeqCst);
+    let (line, fill) = if shows.is_some() { (make_overlay(255, accent()), make_overlay(70, accent())) } else { (HWND::default(), HWND::default()) };
+    let (line_h, fill_h, menu_h, owner) = (line.0 as isize, fill.0 as isize, shows.map_or(0, |h| h.0 as isize), hwnd.0 as isize);
     let stop = Arc::new(AtomicBool::new(false));
     let st2 = stop.clone();
     let th = std::thread::spawn(move || {
         let mut seen: Vec<(isize, (i32, i32))> = Vec::new();
+        let mut shown = false;
         while !st2.load(Ordering::Relaxed) {
             unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> windows::core::BOOL {
                 let v = &mut *(lp.0 as *mut Vec<(isize, RECT)>);
@@ -508,7 +650,9 @@ unsafe fn track(hwnd: HWND, m: HMENU, pos: Option<(i32, i32)>) -> ((i32, i32), u
                 windows::core::BOOL(1)
             }
             let mut v: Vec<(isize, RECT)> = Vec::new();
-            let _ = EnumWindows(Some(cb), LPARAM(&mut v as *mut _ as isize));
+            unsafe {
+                let _ = EnumWindows(Some(cb), LPARAM(&mut v as *mut _ as isize));
+            }
             for (h, r) in v {
                 if let Some(e) = seen.iter_mut().find(|e| e.0 == h) {
                     e.1 = (r.left, r.top);
@@ -516,15 +660,54 @@ unsafe fn track(hwnd: HWND, m: HMENU, pos: Option<(i32, i32)>) -> ((i32, i32), u
                     seen.push((h, (r.left, r.top)));
                 }
             }
+            let src = DRAG_SRC.load(Ordering::SeqCst);
+            if src >= 0 && menu_h != 0 {
+                unsafe {
+                    let ov = HWND(line_h as *mut core::ffi::c_void);
+                    let fl = HWND(fill_h as *mut core::ffi::c_void);
+                    match drop_at(HMENU(menu_h as *mut core::ffi::c_void), src) {
+                        Some(d) => {
+                            DRAG_DST.store(d.dst, Ordering::SeqCst);
+                            DRAG_AFTER.store(d.after, Ordering::SeqCst);
+                            let (x, w) = (d.rc.left, d.rc.right - d.rc.left);
+                            let _ = SetWindowPos(fl, Some(HWND_TOPMOST), x, d.rc.top, w, d.rc.bottom - d.rc.top, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
+                            let _ = SetWindowPos(ov, Some(HWND_TOPMOST), x + 2, d.line_y - 1, w - 4, 3, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
+                            shown = true;
+                        }
+                        None => {
+                            DRAG_DST.store(-1, Ordering::SeqCst);
+                            if shown {
+                                for h in [ov, fl] {
+                                    let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_HIDEWINDOW | SWP_ASYNCWINDOWPOS);
+                                }
+                                shown = false;
+                            }
+                        }
+                    }
+                    // кнопку відпущено: закриваємо меню самі (цільовий пункт ми вже знаємо)
+                    if windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x01) as u16 & 0x8000 == 0 && DRAG_DST.load(Ordering::SeqCst) != -1 {
+                        let _ = PostMessageW(Some(HWND(owner as *mut core::ffi::c_void)), WM_CANCELMODE, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         seen.last().map(|e| e.1)
     });
     let _ = SetForegroundWindow(hwnd);
-    let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, Some(0), hwnd, None);
+    let mut r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, Some(0), hwnd, None);
     stop.store(true, Ordering::Relaxed);
     let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
     let last = th.join().ok().flatten().unwrap_or((pt.x, pt.y));
+    for h in [line, fill] {
+        if !h.0.is_null() {
+            let _ = DestroyWindow(h);
+        }
+    }
+    // тягнули пункт: це не клік, а переміщення (або нічого, якщо відпустили не над списком)
+    if DRAG_SRC.load(Ordering::SeqCst) >= 0 {
+        r = windows::core::BOOL(if DRAG_DST.load(Ordering::SeqCst) != -1 { ID_MOVE as i32 } else { 0 });
+    }
     (last, r.0 as usize)
 }
 

@@ -121,6 +121,7 @@ struct App {
     act_down: Option<(usize, i32)>,
     peek: Option<Peek>,                  // віджет тимчасово піднято кліком по іконці в треї
     peek_ended: Instant,
+    flash: Option<(usize, Instant)>, // щойно перенесена з меню картка: коротка підсвітка, щоб око знайшло нове місце
     undo: Option<(String, String, Instant)>, // щойно схована картка: (ключ, назва, коли) - для «Скасувати»
 }
 
@@ -597,6 +598,20 @@ impl App {
             self.cards[p.idx].content(&mut self.cv, p.content_w, &self.env);
         }
         self.cv.light = false;
+        if let Some((fi, t0)) = self.flash {
+            let e = t0.elapsed().as_millis() as f32;
+            if e < 1500.0 {
+                if let Some(p) = placed.iter().find(|p| p.idx == fi) {
+                    // два м'яких удари: картка «пульсує» акцентом і згасає
+                    let k = (1.0 - e / 1500.0) * (0.65 + 0.35 * (e / 120.0).cos());
+                    let a = (k.clamp(0.0, 1.0) * 255.0) as u8;
+                    self.cv.ox = 0.0;
+                    self.cv.oy = 0.0;
+                    self.cv.rect(p.x, p.y, p.w, p.h, 10.0, hex(&format!("#{:02X}47A8FF", a / 4)));
+                    self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex(&format!("#{:02X}9AD0FF", a)), 2.5);
+                }
+            }
+        }
         if let Some(cd) = &self.cdrag {
             if let Some((t, after)) = cd.drop {
                 if let Some(p) = placed.iter().find(|p| p.idx == t) {
@@ -824,6 +839,23 @@ impl App {
         self.save();
     }
 
+    /// перенесення з меню «Віджети»: dst - картка, біля якої скидаємо (-2 = нова крайня ліва колонка)
+    fn move_card(&mut self, src: usize, dst: isize, after: bool) {
+        let Some(pos) = self.order.iter().position(|(i, _)| *i == src) else { return };
+        self.flash = Some((src, Instant::now()));
+        let item = self.order.remove(pos);
+        if dst < 0 {
+            self.order.push((item.0, (NCOL - 1) as u8));
+        } else if let Some(tp) = self.order.iter().position(|(i, _)| *i == dst as usize) {
+            let col = self.order[tp].1;
+            self.order.insert(if after { tp + 1 } else { tp }, (item.0, col));
+        } else {
+            self.order.insert(pos, item);
+            return;
+        }
+        self.save_placement();
+    }
+
     fn apply_drop(&mut self) {
         let Some(cd) = self.cdrag.take() else { return };
         let (Some((t, after)), true) = (cd.drop, cd.moved) else { return };
@@ -891,7 +923,7 @@ impl App {
             Some(serde_json::Value::String(s)) if s == "removable" || s == "off" => s.clone(),
             _ => "all".to_string(),
         };
-        shell::MenuState { theme: self.env.cfg.s("theme", "auto").to_lowercase(), hover_bar: self.env.cfg.b("hoverBar", true), card_actions: self.env.cfg.b("cardActions", true), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led, update: self.upd.as_ref().map(|u| u.0.clone()) }
+        shell::MenuState { theme: self.env.cfg.s("theme", "auto").to_lowercase(), hover_bar: self.env.cfg.b("hoverBar", true), card_actions: self.env.cfg.b("cardActions", true), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led, update: self.upd.as_ref().map(|u| u.0.clone()), far_empty: !self.order.iter().any(|(_, c)| *c as usize >= NCOL - 1) }
     }
 
     /// true - віджет закривається
@@ -991,6 +1023,11 @@ impl App {
                     return true;
                 }
             }
+            ID_MOVE => {
+                if let Some((src, dst, after)) = shell::take_move() {
+                    self.move_card(src, dst, after);
+                }
+            }
             i if (ID_SHOW..ID_SHOW + 100).contains(&i) => {
                 if let Some(c) = self.cards.get(i - ID_SHOW) {
                     let k = c.key();
@@ -1050,11 +1087,14 @@ impl App {
         let st = self.menu_state();
         let (mut id, mut pos) = shell::popup_menu(hwnd, &st);
         loop {
-            let again = (shell::ID_SHOW..shell::ID_SHOW + 100).contains(&id);
+            let again = id == shell::ID_MOVE || (shell::ID_SHOW..shell::ID_SHOW + 100).contains(&id);
             if self.on_menu(id) {
                 return true;
             }
             if !again {
+                if let Some(f) = &mut self.flash {
+                    f.1 = Instant::now(); // меню було відкрите - відлік підсвітки з моменту закриття
+                }
                 return false;
             }
             let mut st = self.menu_state();
@@ -1260,6 +1300,9 @@ impl App {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_MENUDRAG {
+        return shell::on_menu_drag(wp, lp); // меню відкрите зсередини run_menu, тож APP тут уже позичений
+    }
     let handled = APP.with(|cell| -> Option<LRESULT> {
         let mut g = cell.try_borrow_mut().ok()?;
         let app = g.as_mut()?;
@@ -1272,6 +1315,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     app.do_tick();
                     app.render();
                 } else if app.cards.iter_mut().fold(false, |a, c| c.dirty() | a) {
+                    app.render();
+                } else if app.flash.map_or(false, |f| f.1.elapsed().as_millis() < 1600) {
                     app.render();
                 } else if app.undo.as_ref().map_or(false, |u| u.2.elapsed().as_secs() >= 6) {
                     app.undo = None;
@@ -1599,6 +1644,7 @@ fn main() {
             peek_ended: Instant::now() - std::time::Duration::from_secs(10),
             drag: None,
             cdrag: None,
+            flash: None,
             desk_up: false,
             pinned: false,
         };
