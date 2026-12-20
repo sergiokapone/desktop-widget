@@ -52,11 +52,22 @@ impl Card for Rates {
                         cur = v;
                     }
                 }
-                let d = cur[0]["exchangedate"].as_str().and_then(|s| NaiveDate::parse_from_str(s, "%d.%m.%Y").ok()).map(|d| (d - chrono::Duration::days(1)).format("%Y%m%d").to_string());
-                let prev = match d {
-                    Some(d) => crate::card::agent().get(&format!("https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?json&date={d}")).call().ok().and_then(|r| r.into_string().ok()).and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or(Value::Null),
-                    None => Value::Null,
+                // для стрілки зміни беремо останній попередній день, коли курс справді інший (вихідні/свята курс не змінюють)
+                let same = |p: &Value| -> bool {
+                    let (Some(pa), Some(ca)) = (p.as_array(), cur.as_array()) else { return false };
+                    ca.iter().all(|c| pa.iter().find(|x| x["cc"] == c["cc"]).map_or(true, |x| jv_f(&x["rate"]) == jv_f(&c["rate"])))
                 };
+                let mut prev = Value::Null;
+                if let Some(mut d) = cur[0]["exchangedate"].as_str().and_then(|s| NaiveDate::parse_from_str(s, "%d.%m.%Y").ok()) {
+                    for _ in 0..7 {
+                        d -= chrono::Duration::days(1);
+                        let url = format!("https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?json&date={}", d.format("%Y%m%d"));
+                        let Some(p) = crate::card::agent().get(&url).call().ok().and_then(|r| r.into_string().ok()).and_then(|s| serde_json::from_str::<Value>(&s).ok()).filter(|v| v.as_array().map_or(false, |a| !a.is_empty())) else { break };
+                        let eq = same(&p);
+                        prev = p;
+                        if !eq { break }
+                    }
+                }
                 Ok(serde_json::json!({ "cur": cur, "prev": prev }).to_string())
             });
         }
