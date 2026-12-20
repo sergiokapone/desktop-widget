@@ -36,7 +36,7 @@ pub fn tray_add(hwnd: HWND, root: &std::path::Path) {
         d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         d.uCallbackMessage = WM_TRAY;
         d.hIcon = h;
-        copy_w(&mut d.szTip, "Desktop Widget");
+        copy_w(&mut d.szTip, "Desktop Widget: клік - показати/сховати, ПКМ - меню");
         let _ = Shell_NotifyIconW(NIM_ADD, &d);
     }
 }

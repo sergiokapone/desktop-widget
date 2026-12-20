@@ -46,6 +46,13 @@ struct Placed {
     left: bool,
 }
 
+/// Тимчасовий підйом віджета над вікнами
+struct Peek {
+    born: Instant,
+    last_active: Instant,
+    fg: isize, // вікно, що було активним на момент підйому
+}
+
 #[allow(dead_code)]
 struct Drag {
     cur0: POINT,
@@ -103,6 +110,8 @@ struct App {
     pinned: bool,
     card_hover: Option<(usize, Instant)>, // картка під курсором і з якого моменту (для значків дій)
     act_down: Option<(usize, i32)>,
+    peek: Option<Peek>,                  // віджет тимчасово піднято кліком по іконці в треї
+    peek_ended: Instant,
     undo: Option<(String, String, Instant)>, // щойно схована картка: (ключ, назва, коли) - для «Скасувати»
 }
 
@@ -327,6 +336,7 @@ impl App {
         self.cv.oy = 0.0;
         self.cv.card = idx;
         self.cv.light = false;
+        let peek_new = self.peek.as_ref().map_or(false, |p| p.born.elapsed().as_millis() < 300);
         let (d, r) = (18.0f32, 9.0f32);
         let y = if bottom { py + ph - 5.0 - d } else { py + 5.0 };
         let fade = |c: Col, k: f32| -> Col {
@@ -350,7 +360,7 @@ impl App {
             let t = T::new(10.5).mdl().rgb(fade(hex(fg), 1.0)).center();
             let th = self.cv.line_h(&t);
             self.cv.text(&t, ac.glyph, x, y + (d - th) / 2.0, d);
-            if a >= 0.6 {
+            if a >= 0.6 && !peek_new {
                 self.cv.hit(x - 2.0, y - 2.0, d + 4.0, d + 4.0, id);
             }
             if hov {
@@ -379,7 +389,7 @@ impl App {
             let t = T::new(9.5).mdl().rgb(fade(hex(col), 1.0)).center();
             let th = self.cv.line_h(&t);
             self.cv.text(&t, "\u{E711}", hx, hy + (hd - th) / 2.0, hd);
-            if a >= 0.6 {
+            if a >= 0.6 && !peek_new {
                 self.cv.hit(hx - 2.0, hy - 2.0, hd + 4.0, hd + 4.0, 9100);
             }
             if hov {
@@ -529,6 +539,14 @@ impl App {
                 }
             }
         }
+        if self.peek.is_some() {
+            // тонка рамка: віджет піднято тимчасово
+            self.cv.ox = 0.0;
+            self.cv.oy = 0.0;
+            self.cv.card = usize::MAX;
+            self.cv.rect_line(0.75, 0.75, self.wpx as f32 / self.cv.s - 1.5, self.hpx as f32 / self.cv.s - 1.5, 11.0, hex(if light { "#661767C2" } else { "#5547A8FF" }), 1.5);
+            self.cv.card = 0;
+        }
         self.draw_actions(light);
         self.draw_undo(light);
         // панель кнопок: у спокої лише тонка «ручка» по верхньому краю; розкривається, коли курсор біля верхнього краю справа
@@ -638,7 +656,7 @@ impl App {
                 self.desk_up = ds;
                 self.z(if ds { HWND_TOPMOST } else { HWND_BOTTOM });
             }
-            if self.env.tick % 10 == 0 && !self.desk_up && self.wins.iter().any(|h| shell::has_visible_below(*h)) {
+            if self.peek.is_none() && self.env.tick % 10 == 0 && !self.desk_up && self.wins.iter().any(|h| shell::has_visible_below(*h)) {
                 self.z(HWND_BOTTOM);
             }
         }
@@ -963,6 +981,81 @@ impl App {
         self.render();
     }
 
+    fn over_widget(&self) -> bool {
+        let mut p = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+            self.wins.iter().any(|h| {
+                let mut r = RECT::default();
+                GetWindowRect(*h, &mut r).is_ok() && p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
+            })
+        }
+    }
+
+    /// ЛКМ по іконці в треї: показати віджет над вікнами (без меню) або сховати
+    fn toggle_peek(&mut self) {
+        if self.top || self.pinned || self.desk_up {
+            return;
+        }
+        if self.peek.is_some() {
+            self.end_peek();
+            return;
+        }
+        // клік, що щойно сховав віджет (поза ним), не піднімає його знову; подвійний клік теж
+        if self.peek_ended.elapsed().as_millis() < 500 {
+            return;
+        }
+        // над повноекранною грою чи відео не піднімаємось
+        let busy = unsafe { windows::Win32::UI::Shell::SHQueryUserNotificationState().map_or(false, |s| matches!(s.0, 2..=4)) };
+        if busy {
+            return;
+        }
+        let fg = unsafe { GetForegroundWindow().0 as isize };
+        let now = Instant::now();
+        self.peek = Some(Peek { born: now, last_active: now, fg });
+        self.z(HWND_TOPMOST);
+        self.render();
+    }
+
+    fn end_peek(&mut self) {
+        if self.peek.take().is_some() {
+            self.peek_ended = Instant::now();
+            self.card_hover = None;
+            self.z(if self.desk_up { HWND_TOPMOST } else { HWND_BOTTOM });
+            self.render();
+        }
+    }
+
+    /// викликається таймером (50 мс): авто-ховання піднятого віджета
+    fn peek_tick(&mut self) {
+        let Some(pk) = &self.peek else { return };
+        let secs = self.env.cfg.f("peekSeconds", 5.0).max(1.0);
+        let (born, last, fg0) = (pk.born, pk.last_active, pk.fg);
+        let busy = self.drag.is_some() || self.cdrag.is_some() || self.edit || shell::top_menu().is_some() || self.over_widget();
+        if busy {
+            if let Some(p) = self.peek.as_mut() {
+                p.last_active = Instant::now();
+            }
+        }
+        let el = born.elapsed();
+        let mut end = el.as_secs() >= 60 || (!busy && last.elapsed().as_secs_f64() >= secs);
+        if el.as_millis() > 300 && !self.over_widget() {
+            unsafe {
+                // клік у будь-якому місці поза віджетом, Esc, Alt+Tab (інше активне вікно)
+                if GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 || GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000 != 0 {
+                    end = true;
+                }
+                let fg = GetForegroundWindow().0 as isize;
+                if fg != fg0 && fg != 0 && el.as_millis() > 600 && !self.wins.iter().any(|h| h.0 as isize == fg) {
+                    end = true;
+                }
+            }
+        }
+        if end {
+            self.end_peek();
+        }
+    }
+
     fn on_update(&mut self, sub: &str, res: Result<String, String>) {
         let t = "Оновлення віджета";
         match (sub, res) {
@@ -1010,6 +1103,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         let app = g.as_mut()?;
         match msg {
             WM_TIMER => {
+                app.peek_tick();
                 let now = Local::now();
                 if now.second() != app.last_sec {
                     app.last_sec = now.second();
@@ -1147,6 +1241,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         if let Some(a) = actions::for_card(&key, &app.env).get((d.1 - 9000) as usize) {
                             app.env.log(&format!("дія {key}: {}", a.target));
                             shell::open_target(&a.target);
+                            app.end_peek();
                         }
                     }
                     return Some(LRESULT(0));
@@ -1165,10 +1260,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 Some(LRESULT(0))
             }
             shell::WM_TRAY => {
-                if matches!((lp.0 & 0xFFFF) as u32, WM_RBUTTONUP | WM_LBUTTONUP) {
-                    if app.run_menu(hwnd) {
-                        PostQuitMessage(0);
+                match (lp.0 & 0xFFFF) as u32 {
+                    WM_LBUTTONUP => app.toggle_peek(),
+                    WM_RBUTTONUP => {
+                        if app.run_menu(hwnd) {
+                            PostQuitMessage(0);
+                        }
+                        // меню активувало віджет і підняло його: повертаємо на місце, якщо підйом не просили
+                        if app.peek.is_none() && !app.top && !app.pinned {
+                            app.z(if app.desk_up { HWND_TOPMOST } else { HWND_BOTTOM });
+                        }
                     }
+                    _ => {}
                 }
                 Some(LRESULT(0))
             }
@@ -1326,6 +1429,8 @@ fn main() {
             card_hover: None,
             act_down: None,
             undo: None,
+            peek: None,
+            peek_ended: Instant::now() - std::time::Duration::from_secs(10),
             drag: None,
             cdrag: None,
             desk_up: false,
