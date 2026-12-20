@@ -4,6 +4,7 @@
 
 mod card;
 mod cards;
+mod actions;
 mod cfg;
 mod events;
 mod gfx;
@@ -100,6 +101,9 @@ struct App {
     cdrag: Option<CDrag>,
     desk_up: bool,
     pinned: bool,
+    card_hover: Option<(usize, Instant)>, // картка під курсором і з якого моменту (для значків дій)
+    act_down: Option<(usize, i32)>,
+    undo: Option<(String, String, Instant)>, // щойно схована картка: (ключ, назва, коли) - для «Скасувати»
 }
 
 thread_local! {
@@ -297,6 +301,132 @@ impl App {
         }
     }
 
+    /// Значки дій у куті картки під курсором: з'являються із затримкою, плавно; нічого не зсувають
+    fn draw_actions(&mut self, light: bool) {
+        let Some((idx, t0)) = self.card_hover else { return };
+        if !self.env.cfg.b("cardActions", true) || self.edit || self.bar_open || self.cdrag.is_some() || self.drag.is_some() {
+            return;
+        }
+        let delay = self.env.cfg.i("actionDelayMs", 350) as f32;
+        let a = ((t0.elapsed().as_millis() as f32 - delay) / 150.0).clamp(0.0, 1.0);
+        if a <= 0.0 {
+            return;
+        }
+        let Some(p) = self.placed.iter().find(|p| p.idx == idx) else { return };
+        let (px, py, pw, ph) = (p.x, p.y, p.w, p.h);
+        let key = self.cards[idx].key();
+        let acts = actions::for_card(&key, &self.env);
+        let can_hide = (0..self.cards.len()).filter(|i| self.visible(*i)).count() > 1;
+        if acts.is_empty() && !can_hide {
+            return;
+        }
+        let sc = self.cv.s;
+        let lw = self.wpx as f32 / sc;
+        let bottom = actions::bottom_anchor(&key);
+        self.cv.ox = 0.0;
+        self.cv.oy = 0.0;
+        self.cv.card = idx;
+        self.cv.light = false;
+        let (d, r) = (18.0f32, 9.0f32);
+        let y = if bottom { py + ph - 5.0 - d } else { py + 5.0 };
+        let fade = |c: Col, k: f32| -> Col {
+            let mut c = c;
+            c[3] = (c[3] as f32 * k * a).round() as u8;
+            c
+        };
+        for (k, ac) in acts.iter().enumerate() {
+            let x = px + pw - 5.0 - d - k as f32 * (d + 3.0);
+            let id = 9000 + k as i32;
+            let hov = self.cv.hov(id);
+            let (bg, fg, ring) = match (light, hov) {
+                (false, false) => ("#B0101923", "#B8C7D6", "#30FFFFFF"),
+                (false, true) => ("#E6101923", "#FFFFFF", "#60FFFFFF"),
+                (true, false) => ("#CCFFFFFF", "#5B6B7B", "#26000000"),
+                (true, true) => ("#F2FFFFFF", "#0F1A24", "#50000000"),
+            };
+            let k_op: f32 = if hov { 1.0 } else { 0.55 };
+            self.cv.circle(x + r, y + r, r, fade(hex(bg), k_op.max(0.55)));
+            self.cv.circle_line(x + r, y + r, r - 0.5, fade(hex(ring), k_op), 1.0);
+            let t = T::new(10.5).mdl().rgb(fade(hex(fg), 1.0)).center();
+            let th = self.cv.line_h(&t);
+            self.cv.text(&t, ac.glyph, x, y + (d - th) / 2.0, d);
+            if a >= 0.6 {
+                self.cv.hit(x - 2.0, y - 2.0, d + 4.0, d + 4.0, id);
+            }
+            if hov {
+                let tt = T::new(10.0).c(if light { "#1B2733" } else { "#DDE7F0" });
+                let tw = self.cv.width(&tt, &ac.tip) + 14.0;
+                let tx = (x + r - tw / 2.0).clamp(2.0, (lw - tw - 2.0).max(2.0));
+                let ty = if bottom { y - 24.0 } else { y + d + 5.0 };
+                self.cv.rect(tx, ty, tw, 20.0, 6.0, hex(if light { "#F2FFFFFF" } else { "#F0101923" }));
+                self.cv.rect_line(tx, ty, tw, 20.0, 6.0, hex(if light { "#30000000" } else { "#40FFFFFF" }), 1.0);
+                self.cv.text(&tt, &ac.tip, tx + 7.0, ty + (20.0 - self.cv.line_h(&tt)) / 2.0, tw);
+            }
+        }
+        // «×» у лівому верхньому куті: сховати картку (повернути можна кнопкою «Скасувати» або в меню)
+        if can_hide {
+            let (hx, hy, hd) = (px + 5.0, py + 5.0, 16.0f32);
+            let hov = self.cv.hov(9100);
+            if hov {
+                self.cv.circle(hx + hd / 2.0, hy + hd / 2.0, hd / 2.0, fade(hex(if light { "#F2FFFFFF" } else { "#E6101923" }), 1.0));
+            }
+            let col = match (light, hov) {
+                (false, false) => "#8CB8C7D6",
+                (false, true) => "#FF6B6B",
+                (true, false) => "#8C5B6B7B",
+                (true, true) => "#C62828",
+            };
+            let t = T::new(9.5).mdl().rgb(fade(hex(col), 1.0)).center();
+            let th = self.cv.line_h(&t);
+            self.cv.text(&t, "\u{E711}", hx, hy + (hd - th) / 2.0, hd);
+            if a >= 0.6 {
+                self.cv.hit(hx - 2.0, hy - 2.0, hd + 4.0, hd + 4.0, 9100);
+            }
+            if hov {
+                let tt = T::new(10.0).c(if light { "#1B2733" } else { "#DDE7F0" });
+                let tip = "Сховати картку";
+                let tw = self.cv.width(&tt, tip) + 14.0;
+                let tx = hx.clamp(2.0, (lw - tw - 2.0).max(2.0));
+                let ty = hy + hd + 5.0;
+                self.cv.rect(tx, ty, tw, 20.0, 6.0, hex(if light { "#F2FFFFFF" } else { "#F0101923" }));
+                self.cv.rect_line(tx, ty, tw, 20.0, 6.0, hex(if light { "#30000000" } else { "#40FFFFFF" }), 1.0);
+                self.cv.text(&tt, tip, tx + 7.0, ty + (20.0 - self.cv.line_h(&tt)) / 2.0, tw);
+            }
+        }
+        self.cv.card = 0;
+    }
+
+    /// Плашка «Сховано: … · Скасувати» знизу по центру на 6 секунд
+    fn draw_undo(&mut self, light: bool) {
+        let Some((_, name, t0)) = self.undo.clone() else { return };
+        if t0.elapsed().as_secs() >= 6 {
+            return;
+        }
+        let sc = self.cv.s;
+        let (lw, lh) = (self.wpx as f32 / sc, self.hpx as f32 / sc);
+        let tt = T::new(10.5).c(if light { "#1B2733" } else { "#DDE7F0" });
+        let bt = T::new(10.5).semi().c(if light { "#1767C2" } else { "#7CC4FF" });
+        let label = format!("Сховано: {name}");
+        let (lwid, bwid) = (self.cv.width(&tt, &label), self.cv.width(&bt, "Скасувати"));
+        let pw = lwid + bwid + 38.0;
+        let (px, py) = (((lw - pw) / 2.0).max(2.0), (lh - 34.0).max(2.0));
+        self.cv.ox = 0.0;
+        self.cv.oy = 0.0;
+        self.cv.card = usize::MAX;
+        self.cv.light = false;
+        self.cv.rect(px, py, pw, 26.0, 13.0, hex(if light { "#F5FFFFFF" } else { "#F0101923" }));
+        self.cv.rect_line(px, py, pw, 26.0, 13.0, hex(if light { "#30000000" } else { "#40FFFFFF" }), 1.0);
+        self.cv.text(&tt, &label, px + 14.0, py + (26.0 - self.cv.line_h(&tt)) / 2.0, lwid + 2.0);
+        let bx = px + 14.0 + lwid + 10.0;
+        let hov = self.cv.hov(9101);
+        if hov {
+            self.cv.rect(bx - 5.0, py + 3.0, bwid + 10.0, 20.0, 10.0, hex(if light { "#1A000000" } else { "#22FFFFFF" }));
+        }
+        self.cv.text(&bt, "Скасувати", bx, py + (26.0 - self.cv.line_h(&bt)) / 2.0, bwid + 2.0);
+        self.cv.hit(bx - 5.0, py + 3.0, bwid + 10.0, 20.0, 9101);
+        self.cv.card = 0;
+    }
+
     fn render(&mut self) {
         let (placed, wl, hl) = self.layout();
         // масштаб: DPI системи і підгонка під висоту екрана (кроками по 2 %, без дрібних стрибків)
@@ -399,6 +529,8 @@ impl App {
                 }
             }
         }
+        self.draw_actions(light);
+        self.draw_undo(light);
         // панель кнопок: у спокої лише тонка «ручка» по верхньому краю; розкривається, коли курсор біля верхнього краю справа
         if self.inside && self.env.cfg.b("hoverBar", true) && self.cdrag.is_none() && self.drag.is_none() {
             let sc = self.cv.s;
@@ -606,7 +738,7 @@ impl App {
             Some(serde_json::Value::String(s)) if s == "removable" || s == "off" => s.clone(),
             _ => "all".to_string(),
         };
-        shell::MenuState { theme: self.env.cfg.s("theme", "auto").to_lowercase(), hover_bar: self.env.cfg.b("hoverBar", true), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led }
+        shell::MenuState { theme: self.env.cfg.s("theme", "auto").to_lowercase(), hover_bar: self.env.cfg.b("hoverBar", true), card_actions: self.env.cfg.b("cardActions", true), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led }
     }
 
     /// true - віджет закривається
@@ -649,6 +781,12 @@ impl App {
             ID_OPENCFG => open_path(&self.env.cfg.path),
             i if (shell::ID_THEME..shell::ID_THEME + 3).contains(&i) => {
                 self.env.cfg.v["theme"] = serde_json::json!(["auto", "dark", "light"][i - shell::ID_THEME]);
+                self.save();
+            }
+            ID_ACTIONS => {
+                let v = !self.env.cfg.b("cardActions", true);
+                self.env.cfg.v["cardActions"] = serde_json::json!(v);
+                self.card_hover = None;
                 self.save();
             }
             ID_HOVERBAR => {
@@ -879,6 +1017,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     app.render();
                 } else if app.cards.iter_mut().fold(false, |a, c| c.dirty() | a) {
                     app.render();
+                } else if app.undo.as_ref().map_or(false, |u| u.2.elapsed().as_secs() >= 6) {
+                    app.undo = None;
+                    app.render();
+                } else if app.card_hover.map_or(false, |(_, t)| {
+                    let ms = t.elapsed().as_millis() as i64;
+                    let d = app.env.cfg.i("actionDelayMs", 350);
+                    ms >= d && ms < d + 220
+                }) {
+                    app.render(); // fade-in значка дії
                 }
                 Some(LRESULT(0))
             }
@@ -910,7 +1057,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let in_zone = mx >= lw - 120.0 && my <= 16.0;
                 let in_bar = app.bar_open && mx >= lw - 90.0 && my <= 34.0;
                 let open = in_zone || in_bar;
-                if h != app.hover || !app.inside || open != app.bar_open {
+                let ch = app.card_at(((lp.0 & 0xFFFF) as i16) as f32, (((lp.0 >> 16) & 0xFFFF) as i16) as f32);
+                let ch_changed = ch != app.card_hover.map(|c| c.0);
+                if ch_changed {
+                    app.card_hover = ch.map(|i| (i, Instant::now()));
+                }
+                if h != app.hover || !app.inside || open != app.bar_open || (ch_changed && app.env.cfg.b("cardActions", true)) {
                     app.hover = h;
                     app.inside = true;
                     app.bar_open = open;
@@ -919,6 +1071,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 Some(LRESULT(0))
             }
             0x02A3 => {
+                app.card_hover = None;
                 if app.hover.is_some() || app.inside {
                     app.hover = None;
                     app.inside = false;
@@ -954,9 +1107,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         2 => {
                             app.on_menu(shell::ID_EDIT);
                         }
+                        9101 => {
+                            if let Some((k, _, _)) = app.undo.take() {
+                                app.env.cfg.v["show"][&k] = serde_json::json!(true);
+                                app.save();
+                            }
+                        }
                         _ => app.pending_menu = true,
                     }
                     app.render();
+                } else if let Some((c, id)) = app.hit(lp).filter(|h| h.1 >= 9000) {
+                    app.act_down = Some((c, id)); // дію виконаємо при відпусканні на тому самому значку
+                    let _ = SetCapture(hwnd);
                 } else if let Some((c, id)) = app.hit(lp) {
                     app.cards[c].click(id, &mut app.env);
                     app.env.now = Local::now();
@@ -972,6 +1134,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_LBUTTONUP => {
                 let _ = ReleaseCapture();
+                if let Some(d) = app.act_down.take() {
+                    if app.hit(lp) == Some(d) && d.1 == 9100 {
+                        let key = app.cards[d.0].key();
+                        let name = if key.starts_with("phone") { app.cards[d.0].title().unwrap_or_else(|| shell::card_name(&key)) } else { shell::card_name(&key) };
+                        app.env.cfg.v["show"][&key] = serde_json::json!(false);
+                        app.card_hover = None;
+                        app.undo = Some((key, name, Instant::now()));
+                        app.save();
+                    } else if app.hit(lp) == Some(d) {
+                        let key = app.cards[d.0].key();
+                        if let Some(a) = actions::for_card(&key, &app.env).get((d.1 - 9000) as usize) {
+                            app.env.log(&format!("дія {key}: {}", a.target));
+                            shell::open_target(&a.target);
+                        }
+                    }
+                    return Some(LRESULT(0));
+                }
                 if std::mem::take(&mut app.pending_menu) {
                     if app.run_menu(hwnd) {
                         PostQuitMessage(0);
@@ -1144,6 +1323,9 @@ fn main() {
             stamp: None,
             edit: false,
             edit_until: Instant::now(),
+            card_hover: None,
+            act_down: None,
+            undo: None,
             drag: None,
             cdrag: None,
             desk_up: false,

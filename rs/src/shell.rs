@@ -108,6 +108,21 @@ pub fn open_path(p: &std::path::Path) {
     }
 }
 
+/// Відкриває URL, програму або токен (taskmgr, explorer); без очікування
+pub fn open_target(t: &str) {
+    let t = t.to_string();
+    std::thread::spawn(move || unsafe {
+        let (file, args) = match t.as_str() {
+            "taskmgr" => ("taskmgr.exe".to_string(), None),
+            "explorer" => ("explorer.exe".to_string(), Some("shell:MyComputerFolder")),
+            _ => (t.clone(), None),
+        };
+        let f = wide(&file);
+        let a = args.map(wide);
+        ShellExecuteW(None, windows::core::w!("open"), PCWSTR(f.as_ptr()), a.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())), None, SW_SHOWNORMAL);
+    });
+}
+
 pub fn class_of(h: HWND) -> String {
     let mut b = [0u16; 64];
     let n = unsafe { GetClassNameW(h, &mut b) } as usize;
@@ -328,6 +343,7 @@ pub struct MenuState {
     pub horiz: bool,
     pub theme: String,
     pub hover_bar: bool,
+    pub card_actions: bool,
     pub only_shows: bool,           // повторне меню лише зі списком віджетів (щоб відмітити кілька підряд)
     pub pos: Option<(i32, i32)>,
     pub mons: Vec<(String, bool)>, // підписи моніторів (основний першим) і чи вибраний
@@ -351,6 +367,7 @@ pub const ID_THEME: usize = 500; // 500 авто, 501 темна, 502 світл
 pub const ID_REFRESH: usize = 8;
 pub const ID_UPDATE: usize = 10;
 pub const ID_HOVERBAR: usize = 9;
+pub const ID_ACTIONS: usize = 11;
 pub const ID_MON: usize = 400; // 400 дублювати, 401.. монітори
 pub const ID_MODE: usize = 300; // 300 вертикальний, 301 горизонтальний
 pub const ID_LED: usize = 210; // 210 all, 211 removable, 212 off
@@ -410,6 +427,7 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         add(th, ID_THEME + 2, "Світла", st.theme == "light");
         sub(m, th, "Тема");
         add(m, ID_HOVERBAR, "Панель кнопок при наведенні", st.hover_bar);
+        add(m, ID_ACTIONS, "Значки дій на картках", st.card_actions);
         if st.mons.len() > 1 {
             let mo = CreatePopupMenu().unwrap();
             add(mo, ID_MON, "Дублювати", st.mirror);

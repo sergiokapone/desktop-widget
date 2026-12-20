@@ -12,6 +12,9 @@ if (-not $NoBuild) {
     Push-Location $rs; try { & $cargo build --release; if ($LASTEXITCODE) { throw 'збірка не вдалась' } } finally { Pop-Location }
 }
 $exe = Join-Path $rs 'target\release\desktop-widget.exe'
+# якщо запущений віджет блокує target\release\desktop-widget.exe, свіжа збірка лежить у deps\desktop_widget.exe
+$depsExe = Join-Path $rs 'target\release\deps\desktop_widget.exe'
+if ((Test-Path $depsExe) -and (-not (Test-Path $exe) -or (Get-Item $depsExe).LastWriteTime -gt (Get-Item $exe).LastWriteTime)) { $exe = $depsExe }
 if (-not (Test-Path $exe)) { throw "Немає $exe" }
 $files = 'config.example.json', 'SETUP.md'   # значок вбудований в exe, картинки меню теж
 
