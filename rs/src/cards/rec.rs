@@ -50,10 +50,25 @@ fn read_cfg(cfg: &crate::cfg::Cfg) -> Ini {
         },
         quality: (cfg.i("recQuality", 25).clamp(10, 40)) as u32,
         mkv: cfg.s("recContainer", "mp4") == "mkv",
-        out_dir: if out_dir.is_empty() { format!("{}\\Videos", std::env::var("USERPROFILE").unwrap_or_else(|_| "C:".into())) } else { out_dir },
+        out_dir: if out_dir.is_empty() { videos_dir() } else { out_dir },
         mic: cfg.b("recMic", true),
         mic_name: cfg.s("recMicName", ""),
     }
+}
+
+/// Справжня «Відео» Windows (FOLDERID_Videos, може бути переміщена на інший диск); запасний варіант - %USERPROFILE%\Videos
+fn videos_dir() -> String {
+    unsafe {
+        use windows::Win32::UI::Shell::{FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_DEFAULT, None) {
+            let r = p.to_string().ok();
+            windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+            if let Some(r) = r {
+                return r;
+            }
+        }
+    }
+    format!("{}\\Videos", std::env::var("USERPROFILE").unwrap_or_else(|_| "C:".into()))
 }
 
 fn find_ffmpeg() -> Option<PathBuf> {

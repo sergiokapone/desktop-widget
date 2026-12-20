@@ -282,10 +282,10 @@ fn default_dl_dir(env: &Env) -> String {
     if !d.is_empty() {
         return d;
     }
-    // справжня «Завантаження» Windows (може бути переміщена на інший диск), а не вигадана
+    // справжня «Відео» Windows (FOLDERID_Videos, може бути переміщена на інший диск) (може бути переміщена на інший диск), а не вигадана
     unsafe {
-        use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
-        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) {
+        use windows::Win32::UI::Shell::{FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_DEFAULT, None) {
             let r = p.to_string().ok();
             windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
             if let Some(r) = r {
@@ -293,7 +293,7 @@ fn default_dl_dir(env: &Env) -> String {
             }
         }
     }
-    format!("{}\\Downloads", std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".into()))
+    format!("{}\\Videos", std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".into()))
 }
 
 /// Вибір теки через системне вікно
