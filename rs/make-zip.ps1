@@ -16,7 +16,7 @@ $exe = Join-Path $rs 'target\release\desktop-widget.exe'
 $depsExe = Join-Path $rs 'target\release\deps\desktop_widget.exe'
 if ((Test-Path $depsExe) -and (-not (Test-Path $exe) -or (Get-Item $depsExe).LastWriteTime -gt (Get-Item $exe).LastWriteTime)) { $exe = $depsExe }
 if (-not (Test-Path $exe)) { throw "Немає $exe" }
-$files = 'config.example.json', 'SETUP.md'   # значок вбудований в exe, картинки меню теж
+$files = 'config.example.json', 'SETUP.md', 'LICENSE'   # значок вбудований в exe, картинки меню теж
 
 $dist = Join-Path $root 'dist'; New-Item -ItemType Directory -Force $dist | Out-Null
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('dwrs-zip-' + [guid]::NewGuid().ToString('N'))
