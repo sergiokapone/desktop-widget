@@ -5,6 +5,7 @@
 mod card;
 mod cards;
 mod actions;
+mod alarm;
 mod cfg;
 mod events;
 mod gfx;
@@ -156,6 +157,20 @@ impl App {
         self.cv.dry = true;
         self.ghost = false;
         self.cv.fill_h = 0.0;
+        // порожня колонка посередині (напр. у «left» лише приховані картки, а «far» заповнена) блокувала і «Нову колонку», і автоперенос,
+        // бо вони працюють лише коли порожня крайня. Тому колонки з видимими картками стискаємо до 0,1,2 без дірок
+        if !horiz {
+            let mut used: Vec<u8> = self.order.iter().filter(|(i, _)| self.visible(*i)).map(|(_, c)| *c).collect();
+            used.sort_unstable();
+            used.dedup();
+            if used.iter().enumerate().any(|(n, c)| *c as usize != n) {
+                for (_, c) in self.order.iter_mut() {
+                    if let Some(n) = used.iter().position(|u| u == c) {
+                        *c = n as u8;
+                    }
+                }
+            }
+        }
         let order = self.order.clone();
         for (idx, col) in order {
             if !self.visible(idx) {
@@ -1586,9 +1601,12 @@ fn main() {
     let mut top = false;
     let mut cfg_arg = None;
     let mut tv_cli = None;
+    let mut test_alarm = None;
     for a in std::env::args().skip(1) {
         if let Some(p) = a.strip_prefix("--tv-key=") {
             tv_cli = Some(p.to_string());
+        } else if let Some(p) = a.strip_prefix("--test-alarm=") {
+            test_alarm = Some(p.to_string());
         } else if let Some(p) = a.strip_prefix("--config=") {
             cfg_arg = Some(p.to_string());
         } else if a == "top" || a == "--top" {
@@ -1608,6 +1626,13 @@ fn main() {
             let (k, n) = spec.split_once(',').map(|(k, n)| (k.to_string(), n.parse().unwrap_or(1))).unwrap_or((spec.clone(), 1));
             let r = cards::tv::tv_keys(&cfg.s("tvIp", ""), &cards::tv::token_file(&root), &k, n, 150);
             let _ = std::fs::write(root.join("tv-cli.txt"), format!("{k} x{n}: {r:?}"));
+            return;
+        }
+        // службовий режим: --test-alarm=beep|voice|файл.wav програє сигнал таймера за налаштуваннями (timerVoice, timerSay, timerSeconds) і виходить
+        if let Some(mode) = test_alarm {
+            let secs = cfg.i("timerSeconds", 8).clamp(2, 30) as u32;
+            alarm::play(&mode, &cfg.s("timerVoice", ""), &cfg.s("timerSay", "Час вийшов"), secs);
+            std::thread::sleep(std::time::Duration::from_secs(if mode == "voice" { 8 } else { secs as u64 + 1 }));
             return;
         }
         let cache = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("cache"))).unwrap_or_else(|| "cache".into());

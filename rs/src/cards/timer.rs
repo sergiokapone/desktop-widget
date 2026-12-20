@@ -10,12 +10,11 @@ pub struct Timer {
     total: u64,
     preset: u32,
     alarm: Option<Instant>,
-    alarm_beeps: u32,
 }
 
 impl Timer {
     pub fn new() -> Timer {
-        Timer { rem: 0, end: None, total: 1500, preset: 25, alarm: None, alarm_beeps: 0 }
+        Timer { rem: 0, end: None, total: 1500, preset: 25, alarm: None }
     }
     fn running(&self) -> bool {
         self.end.is_some()
@@ -31,12 +30,18 @@ impl Timer {
         self.total = min as u64 * 60;
         self.rem = self.total;
         self.end = Some(Instant::now() + Duration::from_secs(self.total));
-        self.alarm = None;
+        self.silence();
+    }
+    /// скасовує тривогу й обриває звук, що ще грає
+    fn silence(&mut self) {
+        if self.alarm.take().is_some() {
+            crate::alarm::stop();
+        }
     }
     fn reset(&mut self) {
         self.end = None;
         self.rem = 0;
-        self.alarm = None;
+        self.silence();
     }
     fn toggle(&mut self) {
         if self.alarm.is_some() {
@@ -51,7 +56,7 @@ impl Timer {
         }
     }
     fn add(&mut self, delta: i64) {
-        self.alarm = None;
+        self.silence();
         let cur = self.remaining() as i64;
         if cur == 0 && delta > 0 {
             self.start(((delta as f64 / 60.0).round() as u32).max(1));
@@ -69,12 +74,6 @@ impl Timer {
         if self.running() {
             self.end = Some(Instant::now() + Duration::from_secs(nxt as u64));
         }
-    }
-}
-
-fn beep() {
-    unsafe {
-        let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(windows::Win32::UI::WindowsAndMessaging::MB_ICONEXCLAMATION);
     }
 }
 
@@ -100,15 +99,12 @@ impl Card for Timer {
                 self.end = None;
                 self.rem = 0;
                 self.alarm = Some(Instant::now());
-                self.alarm_beeps = 3;
+                let (mode, voice, say) = (env.cfg.s("timerSound", "beep"), env.cfg.s("timerVoice", ""), env.cfg.s("timerSay", "Час вийшов"));
+                crate::alarm::play(&mode, &voice, &say, env.cfg.i("timerSeconds", 8).clamp(2, 30) as u32);
                 env.log(&format!("timer done ({}m)", self.preset));
                 env.toast.push(("Таймер завершено".into(), format!("{} хв вийшли", self.preset)));
             }
         } else if let Some(a) = self.alarm {
-            if self.alarm_beeps > 0 {
-                beep();
-                self.alarm_beeps -= 1;
-            }
             if a.elapsed() >= Duration::from_secs(60) {
                 self.alarm = None;
             }
