@@ -45,7 +45,38 @@ pub fn newer(r: &str) -> bool {
     r != "none" && r.split_once('|').map_or(false, |(v, _)| parse_ver(v) > parse_ver(VERSION))
 }
 
+/// Запасний шлях без api.github.com (його анонімний ліміт - 60 запитів на годину з IP, далі 403):
+/// /releases/latest перенаправляє на /releases/tag/<тег>, а zip береться зі сторінки expanded_assets/<тег>
+fn query_web() -> Result<String, String> {
+    let ua = "desktop-widget-updater";
+    let no_redirect = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(20)).user_agent(ua).redirects(0).build();
+    let r = no_redirect.get(&format!("https://github.com/{REPO}/releases/latest")).call().map_err(|e| e.to_string())?;
+    let loc = r.header("location").ok_or("GitHub не дав перенаправлення на останній реліз")?.to_string();
+    let tag = loc.rsplit("/tag/").next().filter(|t| !t.is_empty() && !t.contains('/')).ok_or("не вдалось визначити тег релізу")?.to_string();
+    if parse_ver(&tag) <= parse_ver(VERSION) {
+        return Ok("none".into());
+    }
+    let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(20)).user_agent(ua).build();
+    let html = agent.get(&format!("https://github.com/{REPO}/releases/expanded_assets/{tag}")).call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
+    let prefix = format!("/{REPO}/releases/download/");
+    let href = html
+        .split("href=\"")
+        .skip(1)
+        .filter_map(|s| s.split('"').next())
+        .find(|h| h.starts_with(&prefix) && h.ends_with(".zip"))
+        .ok_or("у релізі немає zip")?;
+    Ok(format!("{}|https://github.com{}", tag.trim_start_matches(|c: char| !c.is_ascii_digit()), href))
+}
+
 fn query() -> Result<String, String> {
+    match query_api() {
+        // 403/429 = вичерпано анонімний ліміт API: пробуємо без API
+        Err(e) if e.contains("status code 403") || e.contains("status code 429") => query_web().map_err(|e2| format!("{e}; запасний шлях: {e2}")),
+        r => r,
+    }
+}
+
+fn query_api() -> Result<String, String> {
     {
         let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(20)).user_agent("desktop-widget-updater").build();
         let body = agent.get(&format!("https://api.github.com/repos/{REPO}/releases/latest")).call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
