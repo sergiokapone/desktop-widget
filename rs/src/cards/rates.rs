@@ -52,23 +52,21 @@ impl Card for Rates {
                         cur = v;
                     }
                 }
-                // для стрілки зміни беремо останній попередній день, коли курс справді інший (вихідні/свята курс не змінюють)
-                let same = |p: &Value| -> bool {
-                    let (Some(pa), Some(ca)) = (p.as_array(), cur.as_array()) else { return false };
-                    ca.iter().all(|c| pa.iter().find(|x| x["cc"] == c["cc"]).map_or(true, |x| jv_f(&x["rate"]) == jv_f(&c["rate"])))
-                };
-                let mut prev = Value::Null;
+                // історія попередніх днів (нові першими): для стрілки зміни кожна валюта/метал шукає
+                // найближчий день зі своїм іншим курсом (вихідні й свята курс не змінюють)
+                let mut hist: Vec<Value> = Vec::new();
                 if let Some(mut d) = cur[0]["exchangedate"].as_str().and_then(|s| NaiveDate::parse_from_str(s, "%d.%m.%Y").ok()) {
-                    for _ in 0..7 {
+                    for _ in 0..10 {
                         d -= chrono::Duration::days(1);
                         let url = format!("https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?json&date={}", d.format("%Y%m%d"));
                         let Some(p) = crate::card::agent().get(&url).call().ok().and_then(|r| r.into_string().ok()).and_then(|s| serde_json::from_str::<Value>(&s).ok()).filter(|v| v.as_array().map_or(false, |a| !a.is_empty())) else { break };
-                        let eq = same(&p);
-                        prev = p;
-                        if !eq { break }
+                        hist.push(p);
+                        // досить, коли кожна позиція вже має день з іншим курсом
+                        let all = cur.as_array().map_or(true, |ca| ca.iter().all(|c| hist.iter().any(|h| h.as_array().and_then(|ha| find(ha, c["cc"].as_str().unwrap_or(""))).map_or(false, |x| jv_f(&x["rate"]) != jv_f(&c["rate"])))));
+                        if all { break }
                     }
                 }
-                Ok(serde_json::json!({ "cur": cur, "prev": prev }).to_string())
+                Ok(serde_json::json!({ "cur": cur, "hist": hist }).to_string())
             });
         }
     }
@@ -79,7 +77,7 @@ impl Card for Rates {
         };
         let Ok(o) = serde_json::from_str::<Value>(&t) else { return };
         let cur = o["cur"].as_array().cloned().unwrap_or_default();
-        let prev = o["prev"].as_array().cloned().unwrap_or_default();
+        let hist: Vec<Vec<Value>> = o["hist"].as_array().map(|h| h.iter().map(|x| x.as_array().cloned().unwrap_or_default()).collect()).unwrap_or_default();
         self.rows.clear();
         let (mut date, mut any_metal) = (String::new(), false);
         for cc in env.cfg.strs("rates") {
@@ -103,7 +101,8 @@ impl Card for Rates {
             };
             any_metal |= metal.is_some();
             let mut delta = None;
-            if let Some(p) = find(&prev, &cc) {
+            let cur_rate = jv_f(&c["rate"]);
+            if let Some(p) = hist.iter().filter_map(|h| find(h, &cc)).find(|x| jv_f(&x["rate"]) != cur_rate) {
                 let dl = rate - jv_f(&p["rate"]).unwrap_or(0.0) * k;
                 if dl.abs() >= if metal.is_some() { 0.05 } else { 0.005 } {
                     let s = if metal.is_some() { let v = num(dl.abs(), 1, true); if dl.abs() >= 1000.0 { group(dl.abs()) } else { v } } else { num(dl.abs(), 2, false) };
