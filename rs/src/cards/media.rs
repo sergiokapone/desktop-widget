@@ -107,10 +107,22 @@ fn exe_of(app: &str) -> String {
 
 /// Виводить на передній план вікно програми, що грає: спершу те, у чиєму заголовку є назва треку (вкладка браузера), інакше будь-яке головне вікно
 pub fn focus_player() {
+    if let Some((h, _)) = find_player() {
+        unsafe {
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(h);
+        }
+    }
+}
+
+/// Вікно програми, що грає: (вікно, true якщо знайдено саме за назвою треку в заголовку - вкладка браузера)
+fn find_player() -> Option<(HWND, bool)> {
     use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
     let (app, title) = NOW.lock().map(|n| n.clone()).unwrap_or_default();
     if app.is_empty() {
-        return;
+        return None;
     }
     let exe = exe_of(&app);
     let title = title.to_lowercase();
@@ -151,13 +163,157 @@ pub fn focus_player() {
     let mut ctx = Ctx { exe, title, best: None, any: None };
     unsafe {
         let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
-        if let Some(h) = ctx.best.or(ctx.any) {
-            if IsIconic(h).as_bool() {
-                let _ = ShowWindow(h, SW_RESTORE);
+    }
+    ctx.best.map(|h| (h, true)).or(ctx.any.map(|h| (h, false)))
+}
+
+// ---------------------------------------------------------------- завантаження через yt-dlp
+/// Адреса сторінки з адресного рядка вікна браузера (UI Automation); None, якщо не знайдено
+fn url_from_window(h: HWND) -> Option<String> {
+    use windows::core::Interface;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::*;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let root = ui.ElementFromHandle(h).ok()?;
+        let cond = ui.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_EditControlTypeId.0)).ok()?;
+        let all = root.FindAll(TreeScope_Descendants, &cond).ok()?;
+        for i in 0..all.Length().ok()? {
+            let Ok(el) = all.GetElement(i) else { continue };
+            let Ok(pat) = el.GetCurrentPattern(UIA_ValuePatternId) else { continue };
+            let Ok(vp) = pat.cast::<IUIAutomationValuePattern>() else { continue };
+            let Ok(v) = vp.CurrentValue() else { continue };
+            let v = v.to_string();
+            let v = v.trim();
+            if v.contains(' ') || v.is_empty() {
+                continue;
             }
-            let _ = SetForegroundWindow(h);
+            let full = if v.starts_with("http") { v.to_string() } else { format!("https://{v}") };
+            if regex::Regex::new(r"^https?://[\w.-]+\.[a-z]{2,}(/|$)").map_or(false, |r| r.is_match(&full)) {
+                return Some(full);
+            }
+        }
+        None
+    }
+}
+
+fn default_dl_dir(env: &Env) -> String {
+    let d = env.cfg.s("downloadDir", "");
+    if !d.is_empty() {
+        return d;
+    }
+    format!("{}\\Downloads", std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".into()))
+}
+
+/// Вибір теки через системне вікно
+fn pick_folder(hwnd: HWND, start: &str) -> Option<String> {
+    use windows::Win32::UI::Shell::*;
+    let _ = start;
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        let mut name = [0u16; 260];
+        let title = w!("Куди скачувати");
+        let bi = BROWSEINFOW { hwndOwner: hwnd, pszDisplayName: windows::core::PWSTR(name.as_mut_ptr()), lpszTitle: title, ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE, ..Default::default() };
+        let pidl = SHBrowseForFolderW(&bi);
+        if pidl.is_null() {
+            return None;
+        }
+        let mut path = [0u16; 260];
+        let ok = SHGetPathFromIDListW(pidl, &mut path).as_bool();
+        windows::Win32::System::Com::CoTaskMemFree(Some(pidl as *const _));
+        if ok {
+            let n = path.iter().position(|&c| c == 0).unwrap_or(0);
+            Some(String::from_utf16_lossy(&path[..n]))
+        } else {
+            None
         }
     }
+}
+
+/// Меню «Скачати»: 1 відео, 2 аудіо, 3 змінити теку; повертає вибране
+fn download_menu(hwnd: HWND, dir: &str) -> usize {
+    unsafe {
+        let Ok(m) = CreatePopupMenu() else { return 0 };
+        let items: [(usize, String); 3] = [(1, "Скачати відео (mp4)".into()), (2, "Скачати аудіо (mp3)".into()), (3, format!("Папка: {}  — змінити…", dir.replace('&', "&&")))];
+        for (id, t) in &items {
+            let w: Vec<u16> = t.encode_utf16().chain(Some(0)).collect();
+            let _ = AppendMenuW(m, MF_STRING, *id, PCWSTR(w.as_ptr()));
+            if *id == 2 {
+                let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
+            }
+        }
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, Some(0), hwnd, None);
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(m);
+        r.0 as usize
+    }
+}
+
+/// чи є yt-dlp у PATH (перевіряємо один раз)
+fn have_ytdlp() -> bool {
+    static HAVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAVE.get_or_init(|| {
+        std::env::var_os("PATH").map_or(false, |p| std::env::split_paths(&p).any(|d| d.join("yt-dlp.exe").is_file()))
+    })
+}
+
+static DL_BUSY: AtomicBool = AtomicBool::new(false);
+
+fn start_download(env: &mut Env, audio: bool) {
+    if DL_BUSY.swap(true, Ordering::SeqCst) {
+        env.toast.push(("Скачування".into(), "Попереднє ще триває".into()));
+        return;
+    }
+    env.toast.push(("Скачування".into(), "Починаю…".into()));
+    let (app, _) = NOW.lock().map(|n| n.clone()).unwrap_or_default();
+    if app.is_empty() || exe_of(&app) == "aimp.exe" {
+        env.toast.push(("Скачати".into(), "Скачування працює лише для YouTube у браузері".into()));
+        DL_BUSY.store(false, Ordering::SeqCst);
+        return;
+    }
+    let dir = default_dl_dir(env);
+    let _ = std::fs::create_dir_all(&dir);
+    env.spawn("media|dl", move || {
+        struct Free;
+        impl Drop for Free {
+            fn drop(&mut self) {
+                DL_BUSY.store(false, Ordering::SeqCst);
+            }
+        }
+        let _free = Free;
+        let url = find_player().filter(|p| p.1).and_then(|p| url_from_window(p.0));
+        let is_yt = |u: &str| {
+            let host = u.split('/').nth(2).unwrap_or("").to_lowercase();
+            host == "youtu.be" || host == "youtube.com" || host.ends_with(".youtube.com")
+        };
+        let Some(target) = url.filter(|u| is_yt(u)) else {
+            return Err("Грає не YouTube (або вкладка не знайдена) — скачування лише з YouTube".into());
+        };
+        let mut args: Vec<String> = vec!["--no-playlist".into(), "--encoding".into(), "utf-8".into(), "-P".into(), dir.clone(), "-o".into(), "%(title)s.%(ext)s".into(), "--print".into(), "after_move:filepath".into()];
+        if audio {
+            args.extend(["-x", "--audio-format", "mp3", "--embed-metadata"].map(String::from));
+        } else {
+            args.extend(["-f", "bv*+ba/b", "--merge-output-format", "mp4"].map(String::from));
+        }
+        args.push(target);
+        let mut c = std::process::Command::new("yt-dlp");
+        c.args(&args);
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+        let out = c.output().map_err(|e| format!("yt-dlp не запускається: {e}"))?;
+        let so = String::from_utf8_lossy(&out.stdout);
+        if out.status.success() {
+            let f = so.lines().last().unwrap_or("").trim().to_string();
+            Ok(f)
+        } else {
+            let e = String::from_utf8_lossy(&out.stderr);
+            Err(e.lines().last().unwrap_or("помилка").to_string())
+        }
+    });
 }
 
 fn app_label(a: &str) -> String {
@@ -314,6 +470,10 @@ pub struct Media {
     want: Option<(bool, std::time::Instant)>,
     // під час зміни треку в браузері SMTC на мить віддає порожнє: картку ховаємо, лише якщо треку немає довше за кілька секунд (інакше віджет смикається)
     gone: Option<std::time::Instant>,
+    // чи вкладка, що грає, - YouTube (кнопка «скачати» світиться лише тоді); перевірка раз на ~2 с
+    yt: bool,
+    yt_at: Option<std::time::Instant>,
+    yt_dirty: bool,
 }
 
 impl Media {
@@ -338,6 +498,9 @@ impl Media {
             next_on: true,
             want: None,
             gone: None,
+            yt: false,
+            yt_at: None,
+            yt_dirty: false,
         }
     }
     /// фактичний стан відтворення з урахуванням щойно натиснутої кнопки
@@ -494,6 +657,9 @@ impl Card for Media {
     fn key(&self) -> String {
         "media".into()
     }
+    fn dirty(&mut self) -> bool {
+        std::mem::take(&mut self.yt_dirty)
+    }
     fn title(&self) -> Option<String> {
         Some(self.head.clone())
     }
@@ -515,9 +681,28 @@ impl Card for Media {
                 self.start_helper(env);
             }
         }
+        if self.visible && self.yt_at.map_or(true, |t| t.elapsed().as_secs() >= 2) {
+            self.yt_at = Some(std::time::Instant::now());
+            let yt = find_player().filter(|p| p.1).map_or(false, |(h, _)| unsafe {
+                let mut b = [0u16; 512];
+                let n = GetWindowTextW(h, &mut b) as usize;
+                String::from_utf16_lossy(&b[..n]).contains("YouTube")
+            });
+            if yt != self.yt {
+                self.yt = yt;
+                self.yt_dirty = true;
+            }
+        }
         self.show();
     }
-    fn data(&mut self, _sub: &str, res: Result<String, String>, env: &mut Env) {
+    fn data(&mut self, sub: &str, res: Result<String, String>, env: &mut Env) {
+        if sub == "dl" {
+            match res {
+                Ok(f) => env.toast.push(("Скачано".into(), f)),
+                Err(e) => env.toast.push(("Не вдалось скачати".into(), e)),
+            }
+            return;
+        }
         let Ok(ln) = res else { return };
         if ln.starts_with("{\"art\"") {
             if let Ok(j) = serde_json::from_str::<Value>(&ln) {
@@ -557,6 +742,25 @@ impl Card for Media {
                 self.head = if w { "Зараз грає" } else { "На паузі" }.into();
             }
             3 => self.send("next", env),
+            4 if !self.yt => env.toast.push(("Скачати".into(), "Скачування працює лише для YouTube у браузері".into())),
+            4 => {
+                let hwnd = HWND(env.wake as *mut _);
+                let dir = default_dl_dir(env);
+                match download_menu(hwnd, &dir) {
+                    1 => start_download(env, false),
+                    2 => start_download(env, true),
+                    3 => {
+                        if let Some(d) = pick_folder(hwnd, &dir) {
+                            if let Some(o) = env.cfg.v.as_object_mut() {
+                                o.insert("downloadDir".into(), Value::String(d));
+                            }
+                            crate::shell::save_cfg(env);
+                            env.cfg_saved = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }
@@ -608,7 +812,10 @@ impl Card for Media {
         }
         let yb = top_h + pos_h + 4.0;
         let play = if self.playing { "\u{E769}" } else { "\u{E768}" };
-        let btns: [(&str, &T, i32, bool); 3] = [("\u{E892}", &icon_s, 1, self.prev_on), (play, &icon_p, 2, true), ("\u{E893}", &icon_s, 3, self.next_on)];
+        let mut btns: Vec<(&str, &T, i32, bool)> = vec![("\u{E892}", &icon_s, 1, self.prev_on), (play, &icon_p, 2, true), ("\u{E893}", &icon_s, 3, self.next_on), ("\u{E896}", &icon_s, 4, self.yt)];
+        if !have_ytdlp() {
+            btns.pop();
+        }
         let bw: Vec<f32> = btns.iter().map(|(g, t, _, _)| cv.width(t, g) + 14.0).collect();
         let mut x = (w - bw.iter().sum::<f32>()) / 2.0;
         for (i, (g, t, id, on)) in btns.iter().enumerate() {

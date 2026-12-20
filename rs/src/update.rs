@@ -18,7 +18,35 @@ pub fn cleanup() {
 
 /// Потік: перевірка. Відповідь "update|check": "none" або "<версія>|<url zip>"
 pub fn check(env: &Env) {
-    env.spawn("update|check", || {
+    env.spawn("update|check", query);
+}
+
+/// Тиха фонова перевірка раз на добу: відповідь "update|bg" (як у check); результат пишемо в кеш
+pub fn check_bg(env: &Env) {
+    let f = env.cache.join("update-last.txt");
+    env.spawn("update|bg", move || {
+        let r = query()?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let _ = std::fs::write(f, format!("{now}|{r}"));
+        Ok(r)
+    });
+}
+
+/// Кеш останньої фонової перевірки: (скільки секунд тому, відповідь "none" або "<версія>|<url>")
+pub fn cached(env: &Env) -> Option<(u64, String)> {
+    let s = std::fs::read_to_string(env.cache.join("update-last.txt")).ok()?;
+    let (t, r) = s.trim().split_once('|')?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some((now.saturating_sub(t.parse().ok()?), r.to_string()))
+}
+
+/// Чи ця відповідь означає справді новішу версію
+pub fn newer(r: &str) -> bool {
+    r != "none" && r.split_once('|').map_or(false, |(v, _)| parse_ver(v) > parse_ver(VERSION))
+}
+
+fn query() -> Result<String, String> {
+    {
         let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(20)).user_agent("desktop-widget-updater").build();
         let body = agent.get(&format!("https://api.github.com/repos/{REPO}/releases/latest")).call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
         let j: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
@@ -28,7 +56,7 @@ pub fn check(env: &Env) {
         }
         let url = j["assets"].as_array().and_then(|a| a.iter().filter_map(|x| x["browser_download_url"].as_str()).find(|u| u.ends_with(".zip"))).ok_or("у релізі немає zip")?;
         Ok(format!("{}|{}", tag.trim_start_matches(|c: char| !c.is_ascii_digit()), url))
-    });
+    }
 }
 
 /// Потік: завантаження й підміна exe. Відповідь "update|done" = можна перезапускатись

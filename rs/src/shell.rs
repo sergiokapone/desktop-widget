@@ -360,6 +360,7 @@ pub struct MenuState {
     pub keys: Vec<(usize, String, String, bool, u8)>, // індекс картки, ключ, назва, показується, номер колонки
     pub drives_show: String,
     pub led_mode: String,
+    pub update: Option<String>, // версія, яка чекає встановлення
 }
 
 pub const ID_EDIT: usize = 1;
@@ -374,6 +375,8 @@ pub const ID_LIST: usize = 200; // 200 all, 201 removable
 pub const ID_THEME: usize = 500; // 500 авто, 501 темна, 502 світла
 pub const ID_REFRESH: usize = 8;
 pub const ID_UPDATE: usize = 10;
+pub const ID_UPDATE_NOW: usize = 12;
+pub const ID_UPDATE_SKIP: usize = 13;
 pub const ID_HOVERBAR: usize = 9;
 pub const ID_ACTIONS: usize = 11;
 pub const ID_MON: usize = 400; // 400 дублювати, 401.. монітори
@@ -405,6 +408,11 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
             let w = wide(text);
             let _ = AppendMenuW(menu, MF_POPUP, sm.0 as usize, PCWSTR(w.as_ptr()));
         };
+        if let Some(v) = &st.update {
+            add(m, ID_UPDATE_NOW, &format!("\u{2B06}  Є оновлення {v} — встановити"), false);
+            add(m, ID_UPDATE_SKIP, &format!("Пропустити версію {v}"), false);
+            sep(m);
+        }
         add(m, ID_REFRESH, "\u{27F3}  Оновити все", false);
         sep(m);
         // Віджети

@@ -109,6 +109,8 @@ struct App {
     born: Instant,
     top: bool,
     stamp: Option<std::time::SystemTime>,
+    upd: Option<(String, String)>, // знайдене оновлення: (версія, url zip)
+    upd_next: Option<Instant>,
     edit: bool,
     edit_until: Instant,
     drag: Option<Drag>,
@@ -641,7 +643,7 @@ impl App {
             self.cv.oy = 0.0;
             self.cv.card = usize::MAX;
             if !self.bar_open {
-                self.cv.rect(px + pw / 2.0 - 14.0, 2.0, 28.0, 4.0, 2.0, hex("#55FFFFFF"));
+                self.cv.rect(px + pw / 2.0 - 14.0, 2.0, 28.0, 4.0, 2.0, hex(if self.upd.is_some() { "#99FFB020" } else { "#55FFFFFF" }));
             } else {
                 self.cv.rect(px, py, pw, 24.0, 12.0, hex("#EB0E1620"));
                 self.cv.rect_line(px, py, pw, 24.0, 12.0, hex("#50FFFFFF"), 1.0);
@@ -658,8 +660,12 @@ impl App {
                     let th = self.cv.line_h(&t);
                     self.cv.text(&t, g, bx, py + (24.0 - th) / 2.0, bw);
                     self.cv.hit(bx, py + 2.0, bw, 20.0, id);
+                    if id == 3 && self.upd.is_some() {
+                        self.cv.circle(bx + bw - 4.0, py + 5.0, 3.5, hex("#FFFFB020"));
+                    }
                     if hov {
                         let tt = T::new(10.0).c("#DDE7F0");
+                        let tip = &if id == 3 && self.upd.is_some() { format!("{tip} · є оновлення") } else { tip.to_string() };
                         let tw = self.cv.width(&tt, tip) + 14.0;
                         let tx = (bx + bw / 2.0 - tw / 2.0).clamp(2.0, lw - tw - 2.0);
                         self.cv.rect(tx, py + 29.0, tw, 20.0, 6.0, hex("#F0101923"));
@@ -712,6 +718,37 @@ impl App {
             c.tick(&mut self.env);
         }
         self.housekeeping();
+        self.update_poll();
+    }
+
+    /// Тиха перевірка оновлень: за 15 с після старту й далі раз на добу (checkUpdates:false вимикає); без жодних вікон
+    fn update_poll(&mut self) {
+        if self.env.tick < 15 || !self.env.cfg.b("checkUpdates", true) || self.upd_next.map_or(false, |t| Instant::now() < t) {
+            return;
+        }
+        match update::cached(&self.env) {
+            Some((age, r)) if age < 86400 => {
+                self.upd_next = Some(Instant::now() + std::time::Duration::from_secs(86400 - age));
+                self.set_update(&r);
+            }
+            _ => {
+                self.upd_next = Some(Instant::now() + std::time::Duration::from_secs(86400));
+                update::check_bg(&self.env);
+            }
+        }
+    }
+
+    fn set_update(&mut self, r: &str) {
+        let new = if update::newer(r) {
+            let (v, u) = r.split_once('|').unwrap_or((r, ""));
+            (self.env.cfg.s("skipUpdate", "") != v).then(|| (v.to_string(), u.to_string()))
+        } else {
+            None
+        };
+        if new != self.upd {
+            self.upd = new;
+            self.render();
+        }
     }
 
     fn z(&self, after: HWND) {
@@ -740,6 +777,9 @@ impl App {
             if self.peek.is_none() && self.env.tick % 10 == 0 && !self.desk_up && self.wins.iter().any(|h| shell::has_visible_below(*h)) {
                 self.z(HWND_BOTTOM);
             }
+        }
+        if std::mem::take(&mut self.env.cfg_saved) {
+            self.stamp = shell::cfg_stamp(&self.env);
         }
         if self.env.tick % 3 == 0 {
             let st = shell::cfg_stamp(&self.env);
@@ -851,7 +891,7 @@ impl App {
             Some(serde_json::Value::String(s)) if s == "removable" || s == "off" => s.clone(),
             _ => "all".to_string(),
         };
-        shell::MenuState { theme: self.env.cfg.s("theme", "auto").to_lowercase(), hover_bar: self.env.cfg.b("hoverBar", true), card_actions: self.env.cfg.b("cardActions", true), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led }
+        shell::MenuState { theme: self.env.cfg.s("theme", "auto").to_lowercase(), hover_bar: self.env.cfg.b("hoverBar", true), card_actions: self.env.cfg.b("cardActions", true), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led, update: self.upd.as_ref().map(|u| u.0.clone()) }
     }
 
     /// true - віджет закривається
@@ -925,6 +965,21 @@ impl App {
                 self.do_tick();
             }
             ID_UPDATE => update::check(&self.env),
+            ID_UPDATE_NOW => {
+                if let Some((v, u)) = self.upd.clone() {
+                    self.env.toast.push(("Оновлення віджета".into(), format!("Завантажую {v}…")));
+                    update::install(&self.env, u);
+                }
+            }
+            ID_UPDATE_SKIP => {
+                if let Some((v, _)) = self.upd.take() {
+                    if let Some(o) = self.env.cfg.v.as_object_mut() {
+                        o.insert("skipUpdate".into(), serde_json::Value::String(v));
+                    }
+                    self.save();
+                    self.render();
+                }
+            }
             ID_RESTART => {
                 restart();
                 return true;
@@ -1164,6 +1219,8 @@ impl App {
     fn on_update(&mut self, sub: &str, res: Result<String, String>) {
         let t = "Оновлення віджета";
         match (sub, res) {
+            ("bg", Ok(r)) => self.set_update(&r),
+            ("bg", Err(e)) => self.env.log(&format!("update bg: {e}")),
             ("check", Ok(r)) if r == "none" => self.env.toast.push((t.into(), format!("Версія {} — найновіша", update::VERSION))),
             ("check", Ok(r)) => {
                 let (ver, url) = r.split_once('|').unwrap_or((&r, ""));
@@ -1469,7 +1526,7 @@ fn main() {
         ReleaseDC(None, screen);
 
         let cfg_h = cfg.s("layout", "vertical").to_lowercase().starts_with('h');
-        let env = Env { cfg, root, cache, tx, wake: wins[0].0 as isize, now: Local::now(), tick: 0, toast: vec![], horiz: cfg_h, wx_sun: None };
+        let env = Env { cfg, root, cache, tx, wake: wins[0].0 as isize, now: Local::now(), tick: 0, cfg_saved: false, toast: vec![], horiz: cfg_h, wx_sun: None };
         let cards = cards::build(&env);
 
         // порядок і колонки з placement (як у старому віджеті)
@@ -1531,6 +1588,8 @@ fn main() {
             born,
             top,
             stamp: None,
+            upd: None,
+            upd_next: None,
             edit: false,
             edit_until: Instant::now(),
             card_hover: None,

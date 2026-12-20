@@ -19,6 +19,7 @@ pub struct Env {
     pub wake: isize, // HWND головного вікна для PostMessage
     pub now: DateTime<Local>,
     pub tick: u64,
+    pub cfg_saved: bool, // картка сама записала config.json: головний цикл оновить штамп і не перезапускатиметься
     pub toast: Vec<(String, String)>, // (заголовок, текст) для повідомлень у треї (поки лише в лог)
     pub horiz: bool,                  // горизонтальний режим (layout: horizontal)
     pub wx_sun: Option<WxSun>,        // схід/захід із прогнозу погоди (для картки «Місяць і день»)
