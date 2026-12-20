@@ -6,6 +6,7 @@ use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::GetSystemTimes;
 
 pub struct Gauges {
+    gpu: std::sync::Arc<std::sync::Mutex<Vec<(String, f32)>>>,
     cpu: f32,
     ram: f32,
     prev: Option<(u64, u64, u64)>,
@@ -17,7 +18,10 @@ fn ft(f: FILETIME) -> u64 {
 
 impl Gauges {
     pub fn new() -> Gauges {
-        Gauges { cpu: 0.0, ram: 0.0, prev: None }
+        let gpu = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let g2 = gpu.clone();
+        std::thread::spawn(move || gpu_thread(g2));
+        Gauges { gpu, cpu: 0.0, ram: 0.0, prev: None }
     }
     fn sample(&mut self) {
         unsafe {
@@ -59,21 +63,124 @@ impl Card for Gauges {
     fn content(&mut self, cv: &mut Cv, w: f32, _env: &Env) -> f32 {
         let lab = T::new(10.0).c("#9FB2C4").center();
         let lh = cv.line_h(&lab);
-        let h = 56.0 + lh;
+        let gpus = self.gpu.lock().map(|g| g.clone()).unwrap_or_default();
+        let rows = if gpus.is_empty() { 1 } else { 2 };
+        let row_h = 56.0 + lh;
+        let h = row_h * rows as f32 + 6.0 * (rows - 1) as f32;
         if cv.dry {
             return h;
         }
         let cw = w / 2.0;
-        for (i, (label, pct)) in [("CPU", self.cpu), ("RAM", self.ram)].iter().enumerate() {
-            let x0 = i as f32 * cw + (cw - 60.0) / 2.0;
+        let mut items: Vec<(f32, f32, String, f32)> = vec![(0.0, 0.0, "CPU".into(), self.cpu), (1.0, 0.0, "RAM".into(), self.ram)];
+        // GPU другим рядком: одна — по центру, дві — під CPU і RAM
+        let n = gpus.len().min(2);
+        for (i, (name, p)) in gpus.iter().take(2).enumerate() {
+            let slot = if n == 1 { 0.5 } else { i as f32 };
+            items.push((slot, row_h + 6.0, name.clone(), *p));
+        }
+        for (slot, y0, label, pct) in items.iter() {
+            let (label, pct) = (label.as_str(), pct);
+            let x0 = slot * cw + (cw - 60.0) / 2.0;
             // доріжка: повна дуга 270° (0,999), значення поверх
-            cv.arc(x0 + 30.0, 30.0, 24.0, 135.0, 270.0 * 0.999, hex("#33FFFFFF"), 6.0);
+            cv.arc(x0 + 30.0, y0 + 30.0, 24.0, 135.0, 270.0 * 0.999, hex("#33FFFFFF"), 6.0);
             let frac = (pct / 100.0).clamp(0.002, 0.999);
             let col = if *pct >= 90.0 { "#FF5A4D" } else if *pct >= 70.0 { "#FFB547" } else { "#47C97A" };
-            cv.arc(x0 + 30.0, 30.0, 24.0, 135.0, 270.0 * frac, hex(col), 6.0);
-            cv.text(&T::new(12.0).semi().center(), &format!("{:.0}%", pct), x0, 19.0, 60.0);
-            cv.text(&lab, label, i as f32 * cw, 56.0, cw);
+            cv.arc(x0 + 30.0, y0 + 30.0, 24.0, 135.0, 270.0 * frac, hex(col), 6.0);
+            cv.text(&T::new(12.0).semi().center(), &format!("{:.0}%", pct), x0, y0 + 19.0, 60.0);
+            cv.text(&lab, label, slot * cw, y0 + 56.0, cw);
         }
         h
+    }
+}
+
+/// Фоновий збір навантаження GPU: лічильники PDH «GPU Engine» по LUID адаптера + імена з DXGI.
+fn gpu_thread(out: std::sync::Arc<std::sync::Mutex<Vec<(String, f32)>>>) {
+    use windows::core::w;
+    use windows::Win32::Graphics::Dxgi::*;
+    use windows::Win32::System::Performance::*;
+    // адаптери: (luid_low, чи дискретний)
+    let mut ads: Vec<(u32, bool)> = Vec::new();
+    unsafe {
+        if let Ok(f) = CreateDXGIFactory1::<IDXGIFactory1>() {
+            let mut i = 0;
+            while let Ok(a) = f.EnumAdapters1(i) {
+                i += 1;
+                if let Ok(d) = a.GetDesc1() {
+                    if d.VendorId == 0x1414 || (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+                        continue;
+                    }
+                    ads.push((d.AdapterLuid.LowPart, d.DedicatedVideoMemory >= 512 * 1024 * 1024));
+                }
+            }
+        }
+    }
+    if ads.is_empty() {
+        return;
+    }
+    // дискретна першою
+    ads.sort_by_key(|a| !a.1);
+    let names: Vec<String> = if ads.len() == 1 {
+        vec!["GPU".into()]
+    } else {
+        ads.iter().map(|a| if a.1 { "GPU".to_string() } else { "iGPU".to_string() }).collect()
+    };
+    let mut round = 0u32;
+    loop {
+        unsafe {
+            let mut q = PDH_HQUERY::default();
+            if PdhOpenQueryW(None, 0, &mut q) != 0 {
+                return;
+            }
+            let mut c = PDH_HCOUNTER::default();
+            if PdhAddEnglishCounterW(q, w!("\\GPU Engine(*)\\Utilization Percentage"), 0, &mut c) != 0 {
+                PdhCloseQuery(q);
+                return;
+            }
+            PdhCollectQueryData(q);
+            // інстанси перечитуємо раз на ~60 с (нові процеси створюють нові інстанси)
+            for _ in 0..30 {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                PdhCollectQueryData(q);
+                let (mut size, mut count) = (0u32, 0u32);
+                let _ = PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &mut size, &mut count, None);
+                if size == 0 {
+                    continue;
+                }
+                let mut buf = vec![0u8; size as usize + 64];
+                let p = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
+                if PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &mut size, &mut count, Some(p)) != 0 {
+                    continue;
+                }
+                // сума по (luid, тип двигуна), максимум по типах — як у Диспетчері завдань
+                let mut sums: std::collections::HashMap<(u32, String), f64> = std::collections::HashMap::new();
+                for k in 0..count as usize {
+                    let it = &*p.add(k);
+                    let name = it.szName.to_string().unwrap_or_default();
+                    let low = name.find("luid_0x").and_then(|i| {
+                        let r = &name[i + 7..];
+                        let r = &r[r.find("_0x")? + 3..];
+                        u32::from_str_radix(&r[..r.find('_').unwrap_or(r.len())], 16).ok()
+                    });
+                    let et = name.rfind("engtype_").map(|i| name[i + 8..].to_string()).unwrap_or_default();
+                    if let Some(l) = low {
+                        *sums.entry((l, et)).or_insert(0.0) += it.FmtValue.Anonymous.doubleValue;
+                    }
+                }
+                let res: Vec<(String, f32)> = ads
+                    .iter()
+                    .zip(names.iter())
+                    .map(|(a, n)| {
+                        let m = sums.iter().filter(|((l, _), _)| *l == a.0).map(|(_, v)| *v).fold(0.0, f64::max);
+                        (n.clone(), (m as f32).clamp(0.0, 100.0))
+                    })
+                    .collect();
+                if let Ok(mut g) = out.lock() {
+                    *g = res;
+                }
+            }
+            PdhCloseQuery(q);
+        }
+        round += 1;
+        let _ = round;
     }
 }

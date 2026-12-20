@@ -93,6 +93,9 @@ impl Card for Rates {
         }
         self.title = format!("Курс НБУ{}{}", if date.is_empty() { String::new() } else { format!(" · {date}") }, if any_metal { " · мет. ₴/г" } else { "" });
     }
+    fn vcenter(&self) -> bool {
+        true
+    }
     fn content(&mut self, cv: &mut Cv, w: f32, _env: &Env) -> f32 {
         let nm = T::new(11.0).semi().c("#9FB6CC");
         let rt = T::new(13.0).semi().right();

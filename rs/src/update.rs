@@ -1,0 +1,78 @@
+// Оновлення з GitHub Releases: перевірка останнього релізу, завантаження zip, підміна exe (config.json не чіпаємо).
+use crate::card::Env;
+
+const REPO: &str = "sergiokapone/desktop-widget";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn parse_ver(s: &str) -> Vec<u32> {
+    let t = s.trim_start_matches(|c: char| !c.is_ascii_digit());
+    t.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).map(|p| p.parse().unwrap_or(0)).collect()
+}
+
+/// Прибирає exe.old після попереднього оновлення
+pub fn cleanup() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(exe.with_extension("exe.old"));
+    }
+}
+
+/// Потік: перевірка. Відповідь "update|check": "none" або "<версія>|<url zip>"
+pub fn check(env: &Env) {
+    env.spawn("update|check", || {
+        let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(20)).user_agent("desktop-widget-updater").build();
+        let body = agent.get(&format!("https://api.github.com/repos/{REPO}/releases/latest")).call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
+        let j: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+        let tag = j["tag_name"].as_str().unwrap_or("");
+        if parse_ver(tag) <= parse_ver(VERSION) {
+            return Ok("none".into());
+        }
+        let url = j["assets"].as_array().and_then(|a| a.iter().filter_map(|x| x["browser_download_url"].as_str()).find(|u| u.ends_with(".zip"))).ok_or("у релізі немає zip")?;
+        Ok(format!("{}|{}", tag.trim_start_matches(|c: char| !c.is_ascii_digit()), url))
+    });
+}
+
+/// Потік: завантаження й підміна exe. Відповідь "update|done" = можна перезапускатись
+pub fn install(env: &Env, url: String) {
+    let cache = env.cache.clone();
+    env.spawn("update|done", move || {
+        let tmp = cache.join("update");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+        let zip = tmp.join("new.zip");
+        let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(120)).user_agent("desktop-widget-updater").build();
+        let mut rd = agent.get(&url).call().map_err(|e| e.to_string())?.into_reader();
+        let mut f = std::fs::File::create(&zip).map_err(|e| e.to_string())?;
+        std::io::copy(&mut rd, &mut f).map_err(|e| e.to_string())?;
+        drop(f);
+        // bsdtar з Windows 10+ розпаковує zip
+        let out = tmp.join("x");
+        std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+        let st = std::process::Command::new("tar").arg("-xf").arg(&zip).arg("-C").arg(&out).status().map_err(|e| e.to_string())?;
+        if !st.success() {
+            return Err("не вдалось розпакувати zip".into());
+        }
+        let mut found = None;
+        let mut stack = vec![out.clone()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).map_err(|e| e.to_string())?.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.file_name().map(|n| n.eq_ignore_ascii_case("desktop-widget.exe")).unwrap_or(false) {
+                    found = Some(p);
+                }
+            }
+        }
+        let new = found.ok_or("у zip немає desktop-widget.exe")?;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let old = exe.with_extension("exe.old");
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(&exe, &old).map_err(|e| e.to_string())?; // запущений exe можна перейменувати
+        if let Err(e) = std::fs::copy(&new, &exe) {
+            let _ = std::fs::rename(&old, &exe);
+            return Err(e.to_string());
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok("ok".into())
+    });
+}

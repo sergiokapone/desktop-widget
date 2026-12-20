@@ -150,6 +150,9 @@ impl Card for Alert {
         }
         self.prev_lvl = Some(lvl);
     }
+    fn vcenter(&self) -> bool {
+        true
+    }
     fn content(&mut self, cv: &mut Cv, w: f32, _env: &Env) -> f32 {
         let (size, col) = match self.lvl {
             2 => (12.0, "#FF6A5C"),

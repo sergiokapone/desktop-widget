@@ -23,6 +23,9 @@ impl Card for Moon {
     fn title(&self) -> Option<String> {
         Some("Місяць і день".into())
     }
+    fn vcenter(&self) -> bool {
+        true
+    }
     fn content(&mut self, cv: &mut Cv, w: f32, env: &Env) -> f32 {
         let (age, p) = phase();
         let ill = (1.0 - (2.0 * std::f64::consts::PI * p).cos()) / 2.0;

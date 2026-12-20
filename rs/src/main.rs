@@ -8,6 +8,7 @@ mod cfg;
 mod events;
 mod gfx;
 mod shell;
+mod update;
 
 use card::*;
 use chrono::{Local, Timelike};
@@ -164,9 +165,17 @@ impl App {
                 let row = std::mem::take(&mut cols[k]);
                 let mut line: Vec<Placed> = Vec::new();
                 let mut x = 0.0;
-                let flush = |line: &mut Vec<Placed>, y: &mut f32, all: &mut Vec<Placed>| {
+                let flush = |line: &mut Vec<Placed>, y: &mut f32, all: &mut Vec<Placed>, end: f32| {
                     if line.is_empty() {
                         return;
+                    }
+                    // короткий ряд закінчується там само, де довгий: остання картка добирає ширини
+                    if let Some(l) = line.last_mut() {
+                        let missing = row_w - end;
+                        if missing > 0.5 {
+                            l.w += missing;
+                            l.content_w += missing;
+                        }
                     }
                     let lh = line.iter().fold(0.0f32, |a, p| a.max(p.h));
                     for mut p in line.drain(..) {
@@ -174,19 +183,19 @@ impl App {
                         p.h = lh;
                         all.push(p);
                     }
-                    *y += lh + 6.0;
+                    *y += lh + 8.0;
                 };
                 for mut p in row {
                     let slot = units(&p) as f32 * col_w;
                     if x + slot > row_w + 0.5 && !line.is_empty() {
-                        flush(&mut line, &mut y, &mut all);
+                        flush(&mut line, &mut y, &mut all, x);
                         x = 0.0;
                     }
                     p.x = x;
                     x += slot;
                     line.push(p);
                 }
-                flush(&mut line, &mut y, &mut all);
+                flush(&mut line, &mut y, &mut all, x);
             }
             return (all, row_w, y.max(10.0));
         }
@@ -654,6 +663,7 @@ impl App {
                 self.env.log("refresh all");
                 self.do_tick();
             }
+            ID_UPDATE => update::check(&self.env),
             ID_RESTART => {
                 restart();
                 return true;
@@ -815,10 +825,34 @@ impl App {
         self.render();
     }
 
+    fn on_update(&mut self, sub: &str, res: Result<String, String>) {
+        let t = "Оновлення віджета";
+        match (sub, res) {
+            ("check", Ok(r)) if r == "none" => self.env.toast.push((t.into(), format!("Версія {} — найновіша", update::VERSION))),
+            ("check", Ok(r)) => {
+                let (ver, url) = r.split_once('|').unwrap_or((&r, ""));
+                self.env.toast.push((t.into(), format!("Знайдено {ver}, завантажую…")));
+                update::install(&self.env, url.to_string());
+            }
+            ("done", Ok(_)) => {
+                self.env.log("оновлено, перезапуск");
+                shell::restart();
+                unsafe { PostQuitMessage(0) };
+            }
+            (_, Err(e)) => self.env.toast.push((t.into(), format!("Не вдалось: {e}"))),
+            _ => {}
+        }
+    }
+
     fn drain(&mut self) -> bool {
         let mut any = false;
         while let Ok(m) = self.rx.try_recv() {
             let (ck, sub) = m.key.split_once('|').unwrap_or((&m.key, ""));
+            if ck == "update" {
+                self.on_update(sub, m.res);
+                any = true;
+                continue;
+            }
             if let Some(c) = self.cards.iter_mut().find(|c| c.key() == ck) {
                 if !m.bin.is_empty() {
                     c.data_bin(sub, m.bin, &mut self.env);
@@ -1123,6 +1157,7 @@ fn main() {
         }
         app.render();
         app.stamp = shell::cfg_stamp(&app.env);
+        update::cleanup();
         shell::tray_add(wins[0], &app.env.root);
         if app.env.cfg.b("pinToDesktop", false) && !app.top {
             if let Some(ww) = shell::find_workerw() {

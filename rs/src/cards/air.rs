@@ -69,6 +69,9 @@ impl Card for Air {
             }
         }
     }
+    fn vcenter(&self) -> bool {
+        true
+    }
     fn content(&mut self, cv: &mut Cv, w: f32, _env: &Env) -> f32 {
         let tn = T::new(24.0).light().c(self.col);
         let cat = T::new(10.0).op(0.85);

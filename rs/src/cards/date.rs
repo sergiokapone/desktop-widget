@@ -129,11 +129,13 @@ impl Card for DateCard {
             }
         }
         let num_h = cv.line_h(&num_t) - 6.0;
-        let bot_h = num_h + cv.line_h(&my_t) + 5.0 + 1.0 + 3.0 + ev_h + 5.0;
+        let mut bot_h = num_h + cv.line_h(&my_t) + 5.0 + 1.0 + 3.0 + ev_h + 5.0;
         let total = top_h + bot_h;
         if cv.dry {
             return total;
         }
+        // у ряду вищої висоти градієнт заповнює всю картку
+        bot_h += (cv.fill_h - total).max(0.0);
         cv.rect4(0.0, 0.0, w, top_h, [10.0, 10.0, 0.0, 0.0], hex("#F4F7FA"));
         cv.text(&tn, DAYS[weekday_idx(&now)], 0.0, 4.0, w);
         cv.vgrad(0.0, top_h, w, bot_h, [0.0, 0.0, 10.0, 10.0], hex("#3C97EA"), hex("#1F6BC0"));

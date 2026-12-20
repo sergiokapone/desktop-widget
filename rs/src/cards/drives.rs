@@ -294,8 +294,8 @@ impl Card for Drives {
             }
         }
     }
-    fn wide(&self, env: &Env) -> bool {
-        env.horiz && self.list.len() >= 2
+    fn wide(&self, _env: &Env) -> bool {
+        false // диски завжди один під одним
     }
     fn content(&mut self, cv: &mut Cv, w_all: f32, env: &Env) -> f32 {
         let w = w_all;
@@ -320,7 +320,7 @@ impl Card for Drives {
         let _ = has_ej;
         let cell_h = self.list.iter().map(|d| 3.0 + row_h_of(d) + 2.0 + 6.0 + 3.0).fold(0.0, f32::max);
         // горизонтально й широка картка: диски в дві колонки (відступ між ними 10)
-        let two = env.horiz && self.list.len() >= 2;
+        let two = false; // диски завжди один під одним, навіть у горизонтальному режимі
         let rows = if two { (self.list.len() + 1) / 2 } else { self.list.len() };
         let total = cell_h * rows as f32;
         let w = if two { (w_all - 10.0) / 2.0 } else { w_all };

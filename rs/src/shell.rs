@@ -349,6 +349,7 @@ pub const ID_SHOW: usize = 100; // + індекс
 pub const ID_LIST: usize = 200; // 200 all, 201 removable
 pub const ID_THEME: usize = 500; // 500 авто, 501 темна, 502 світла
 pub const ID_REFRESH: usize = 8;
+pub const ID_UPDATE: usize = 10;
 pub const ID_HOVERBAR: usize = 9;
 pub const ID_MON: usize = 400; // 400 дублювати, 401.. монітори
 pub const ID_MODE: usize = 300; // 300 вертикальний, 301 горизонтальний
@@ -436,6 +437,7 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         sep(m);
         add(m, ID_OPENCFG, "Відкрити config.json", false);
         add(m, ID_RESTART, "Перезапустити", false);
+        add(m, ID_UPDATE, &format!("Перевірити оновлення (v{})", crate::update::VERSION), false);
         sep(m);
         add(m, ID_EXIT, "Вийти", false);
         let (pt, r) = track(hwnd, m, st.pos);

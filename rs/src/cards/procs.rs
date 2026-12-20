@@ -84,6 +84,9 @@ impl Card for Procs {
             self.sample();
         }
     }
+    fn vcenter(&self) -> bool {
+        true
+    }
     fn content(&mut self, cv: &mut Cv, w: f32, _env: &Env) -> f32 {
         let nm = T::new(10.5);
         let vl = T::new(10.5).semi().c("#9FB6CC").right();
