@@ -119,6 +119,17 @@ pub fn focus_player() {
 
 /// Вікно програми, що грає: (вікно, true якщо знайдено саме за назвою треку в заголовку - вкладка браузера)
 fn find_player() -> Option<(HWND, bool)> {
+    let c = scan_player()?;
+    c.best.map(|h| (h, true)).or(c.any.map(|h| (h, false)))
+}
+
+struct Scan {
+    best: Option<HWND>,
+    any: Option<HWND>,
+    all: Vec<HWND>, // усі вікна програми, що грає (у браузері їх може бути кілька)
+}
+
+fn scan_player() -> Option<Scan> {
     use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
     let (app, title) = NOW.lock().map(|n| n.clone()).unwrap_or_default();
     if app.is_empty() {
@@ -131,6 +142,7 @@ fn find_player() -> Option<(HWND, bool)> {
         title: String,
         best: Option<HWND>,
         any: Option<HWND>,
+        all: Vec<HWND>,
     }
     unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> windows::core::BOOL {
         let c = &mut *(lp.0 as *mut Ctx);
@@ -153,6 +165,7 @@ fn find_player() -> Option<(HWND, bool)> {
             let p = String::from_utf16_lossy(&path[..len as usize]).to_lowercase();
             if p.rsplit('\\').next() == Some(c.exe.as_str()) {
                 c.any.get_or_insert(h);
+                c.all.push(h);
                 if !c.title.is_empty() && String::from_utf16_lossy(&buf[..n]).to_lowercase().contains(&c.title) && c.best.is_none() {
                     c.best = Some(h);
                 }
@@ -160,11 +173,60 @@ fn find_player() -> Option<(HWND, bool)> {
         }
         windows::core::BOOL(1)
     }
-    let mut ctx = Ctx { exe, title, best: None, any: None };
+    let mut ctx = Ctx { exe, title, best: None, any: None, all: vec![] };
     unsafe {
         let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
     }
-    ctx.best.map(|h| (h, true)).or(ctx.any.map(|h| (h, false)))
+    Some(Scan { best: ctx.best, any: ctx.any, all: ctx.all })
+}
+
+/// Назви вкладок вікна браузера (UI Automation) - видно й фонові вкладки
+fn tab_names(h: HWND) -> Vec<String> {
+    use windows::Win32::System::Com::*;
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::*;
+    let mut v = vec![];
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let Ok(ui) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) else { return v };
+        let Ok(root) = ui.ElementFromHandle(h) else { return v };
+        let Ok(cond) = ui.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TabItemControlTypeId.0)) else { return v };
+        let Ok(all) = root.FindAll(TreeScope_Descendants, &cond) else { return v };
+        for i in 0..all.Length().unwrap_or(0) {
+            if let Ok(n) = all.GetElement(i).and_then(|e| e.CurrentName()) {
+                v.push(n.to_string());
+            }
+        }
+    }
+    v
+}
+
+fn is_yt_url(u: &str) -> bool {
+    let host = u.split('/').nth(2).unwrap_or("").to_lowercase();
+    host == "youtu.be" || host == "youtube.com" || host.ends_with(".youtube.com")
+}
+
+/// Чи грає зараз YouTube: шукаємо вкладку, чия назва містить назву треку й слово YouTube (вкладка може бути фоновою).
+/// Повертає (назва відео, точна адреса якщо вкладка активна)
+fn yt_probe() -> Option<(String, Option<String>)> {
+    let (app, title) = NOW.lock().map(|n| n.clone()).unwrap_or_default();
+    let tl = title.trim().to_lowercase();
+    if tl.is_empty() || exe_of(&app) == "aimp.exe" {
+        return None;
+    }
+    let sc = scan_player()?;
+    for h in sc.all {
+        for name in tab_names(h) {
+            let nl = name.to_lowercase();
+            if nl.contains(&tl) && nl.contains("youtube") {
+                let active = sc.best == Some(h);
+                let url = if active { url_from_window(h).filter(|u| is_yt_url(u)) } else { None };
+                let q = name.trim_end_matches(" - YouTube Music").trim_end_matches(" - YouTube").to_string();
+                return Some((q, url));
+            }
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------- завантаження через yt-dlp
@@ -286,14 +348,11 @@ fn start_download(env: &mut Env, audio: bool) {
             }
         }
         let _free = Free;
-        let url = find_player().filter(|p| p.1).and_then(|p| url_from_window(p.0));
-        let is_yt = |u: &str| {
-            let host = u.split('/').nth(2).unwrap_or("").to_lowercase();
-            host == "youtu.be" || host == "youtube.com" || host.ends_with(".youtube.com")
+        // YouTube підтверджено вкладкою; точна адреса - якщо вкладка активна, інакше пошук YouTube за назвою вкладки
+        let Some((q, url)) = yt_probe() else {
+            return Err("Грає не YouTube (вкладку не знайдено) — скачування лише з YouTube".into());
         };
-        let Some(target) = url.filter(|u| is_yt(u)) else {
-            return Err("Грає не YouTube (або вкладка не знайдена) — скачування лише з YouTube".into());
-        };
+        let target = url.unwrap_or_else(|| format!("ytsearch1:{q}"));
         let mut args: Vec<String> = vec!["--no-playlist".into(), "--encoding".into(), "utf-8".into(), "-P".into(), dir.clone(), "-o".into(), "%(title)s.%(ext)s".into(), "--print".into(), "after_move:filepath".into()];
         if audio {
             args.extend(["-x", "--audio-format", "mp3", "--embed-metadata"].map(String::from));
@@ -474,6 +533,7 @@ pub struct Media {
     yt: bool,
     yt_at: Option<std::time::Instant>,
     yt_dirty: bool,
+    yt_busy: bool,
 }
 
 impl Media {
@@ -501,6 +561,7 @@ impl Media {
             yt: false,
             yt_at: None,
             yt_dirty: false,
+            yt_busy: false,
         }
     }
     /// фактичний стан відтворення з урахуванням щойно натиснутої кнопки
@@ -681,21 +742,23 @@ impl Card for Media {
                 self.start_helper(env);
             }
         }
-        if self.visible && self.yt_at.map_or(true, |t| t.elapsed().as_secs() >= 2) {
+        if self.visible && !self.yt_busy && have_ytdlp() && self.yt_at.map_or(true, |t| t.elapsed().as_secs() >= 3) {
             self.yt_at = Some(std::time::Instant::now());
-            let yt = find_player().filter(|p| p.1).map_or(false, |(h, _)| unsafe {
-                let mut b = [0u16; 512];
-                let n = GetWindowTextW(h, &mut b) as usize;
-                String::from_utf16_lossy(&b[..n]).contains("YouTube")
-            });
-            if yt != self.yt {
-                self.yt = yt;
-                self.yt_dirty = true;
-            }
+            self.yt_busy = true;
+            env.spawn("media|yt", || Ok(if yt_probe().is_some() { "1" } else { "0" }.to_string()));
         }
         self.show();
     }
     fn data(&mut self, sub: &str, res: Result<String, String>, env: &mut Env) {
+        if sub == "yt" {
+            self.yt_busy = false;
+            let yt = matches!(res.as_deref(), Ok("1"));
+            if yt != self.yt {
+                self.yt = yt;
+                self.yt_dirty = true;
+            }
+            return;
+        }
         if sub == "dl" {
             match res {
                 Ok(f) => env.toast.push(("Скачано".into(), f)),
