@@ -266,6 +266,17 @@ fn default_dl_dir(env: &Env) -> String {
     if !d.is_empty() {
         return d;
     }
+    // справжня «Завантаження» Windows (може бути переміщена на інший диск), а не вигадана
+    unsafe {
+        use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) {
+            let r = p.to_string().ok();
+            windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+            if let Some(r) = r {
+                return r;
+            }
+        }
+    }
     format!("{}\\Downloads", std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".into()))
 }
 
@@ -316,12 +327,32 @@ fn download_menu(hwnd: HWND, dir: &str) -> usize {
     }
 }
 
-/// чи є yt-dlp у PATH (перевіряємо один раз)
-fn have_ytdlp() -> bool {
-    static HAVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *HAVE.get_or_init(|| {
-        std::env::var_os("PATH").map_or(false, |p| std::env::split_paths(&p).any(|d| d.join("yt-dlp.exe").is_file()))
+/// Усі yt-dlp.exe з PATH. Перевага тому, що поруч має yt-dlp.conf (налаштований користувачем), інакше найновішому за датою:
+/// у PATH часто є ще й старий pip-овий yt-dlp, який дає 403 від YouTube
+fn ytdlp_candidates() -> &'static Vec<std::path::PathBuf> {
+    static C: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
+    C.get_or_init(|| {
+        let mut v: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).map(|d| d.join("yt-dlp.exe")).filter(|f| f.is_file()).collect()).unwrap_or_default();
+        v.sort_by_key(|f| {
+            let conf = f.with_file_name("yt-dlp.conf").is_file();
+            let t = std::fs::metadata(f).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+            (!conf, std::cmp::Reverse(t))
+        });
+        v
     })
+}
+
+fn have_ytdlp() -> bool {
+    !ytdlp_candidates().is_empty()
+}
+
+/// yt-dlp для запуску: ключ ytdlpPath у config.json, інакше найкращий із PATH
+fn ytdlp_exe(env: &Env) -> std::path::PathBuf {
+    let c = env.cfg.s("ytdlpPath", "");
+    if !c.is_empty() && std::path::Path::new(&c).is_file() {
+        return c.into();
+    }
+    ytdlp_candidates().first().cloned().unwrap_or_else(|| "yt-dlp".into())
 }
 
 static DL_BUSY: AtomicBool = AtomicBool::new(false);
@@ -340,6 +371,7 @@ fn start_download(env: &mut Env, audio: bool) {
     }
     let dir = default_dl_dir(env);
     let _ = std::fs::create_dir_all(&dir);
+    let exe = ytdlp_exe(env);
     env.spawn("media|dl", move || {
         struct Free;
         impl Drop for Free {
@@ -360,7 +392,7 @@ fn start_download(env: &mut Env, audio: bool) {
             args.extend(["-f", "bv*+ba/b", "--merge-output-format", "mp4"].map(String::from));
         }
         args.push(target);
-        let mut c = std::process::Command::new("yt-dlp");
+        let mut c = std::process::Command::new(&exe);
         c.args(&args);
         std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
         let out = c.output().map_err(|e| format!("yt-dlp не запускається: {e}"))?;
