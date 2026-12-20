@@ -30,6 +30,14 @@ fn aimp_prop(p: usize) -> i32 {
     }
     r as i32
 }
+/// мультимедійна клавіша (браузер може обробити її, навіть коли SMTC повідомляє «наступний/попередній недоступний»)
+fn media_key(vk: u8) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP};
+    unsafe {
+        keybd_event(vk, 0, KEYBD_EVENT_FLAGS(0), 0);
+        keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+    }
+}
 fn aimp_seek(ms: i64) {
     if let Some(h) = aimp_wnd() {
         let mut r = 0usize;
@@ -929,6 +937,7 @@ impl Card for Media {
             return;
         }
         match id {
+            1 if self.src == "smtc" && !self.prev_on => media_key(0xB1),
             1 => self.send("prev", env),
             2 => {
                 self.send("toggle", env);
@@ -937,6 +946,7 @@ impl Card for Media {
                 self.playing = w;
                 self.head = if w { "Зараз грає" } else { "На паузі" }.into();
             }
+            3 if self.src == "smtc" && !self.next_on => media_key(0xB0),
             3 => self.send("next", env),
             4 if !self.yt => env.toast.push(("Скачати".into(), "Скачування працює лише для YouTube у браузері".into())),
             4 => {
@@ -1013,7 +1023,7 @@ impl Card for Media {
         }
         let yb = top_h + pos_h + 4.0;
         let play = if self.playing { "\u{E769}" } else { "\u{E768}" };
-        let mut btns: Vec<(&str, &T, i32, bool)> = vec![("\u{E892}", &icon_s, 1, self.prev_on), (play, &icon_p, 2, true), ("\u{E893}", &icon_s, 3, self.next_on), ("\u{E896}", &icon_s, 4, self.yt)];
+        let mut btns: Vec<(&str, &T, i32, bool)> = vec![("\u{E892}", &icon_s, 1, true), (play, &icon_p, 2, true), ("\u{E893}", &icon_s, 3, true), ("\u{E896}", &icon_s, 4, self.yt)];
         if !have_ytdlp() {
             btns.pop();
         }
