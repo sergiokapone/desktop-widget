@@ -463,11 +463,22 @@ fn smtc_loop(stop: &AtomicBool, cmds: &std::sync::mpsc::Receiver<String>, emit: 
                     let _ = s.TryChangePlaybackPositionAsync(ms * 10_000).and_then(|o| o.get());
                     continue;
                 }
-                let _ = match c.as_str() {
-                    "toggle" => s.TryTogglePlayPauseAsync().and_then(|o| o.get()),
-                    "next" => s.TrySkipNextAsync().and_then(|o| o.get()),
-                    _ => s.TrySkipPreviousAsync().and_then(|o| o.get()),
-                };
+                // браузери (Vivaldi) часто віддають «наступний/попередній недоступний», хоча на самій сторінці вони є: якщо SMTC відмовив - шлемо мультимедійну клавішу
+                match c.as_str() {
+                    "toggle" => {
+                        let _ = s.TryTogglePlayPauseAsync().and_then(|o| o.get());
+                    }
+                    "next" => {
+                        if !s.TrySkipNextAsync().and_then(|o| o.get()).unwrap_or(false) {
+                            media_key(0xB0);
+                        }
+                    }
+                    _ => {
+                        if !s.TrySkipPreviousAsync().and_then(|o| o.get()).unwrap_or(false) {
+                            media_key(0xB1);
+                        }
+                    }
+                }
                 std::thread::sleep(std::time::Duration::from_millis(300));
             }
         }
@@ -822,8 +833,10 @@ impl Media {
         }
         let pl = self.eff(o.playing);
         self.playing = pl;
-        self.prev_on = o.prev;
-        self.next_on = o.next;
+        // у браузерах прапорці SMTC ненадійні (на сторінці кнопки активні, а тут «недоступно») - там не тьмянимо
+        let browser = matches!(exe_of(&o.app).as_str(), "vivaldi.exe" | "chrome.exe" | "msedge.exe" | "firefox.exe" | "opera.exe" | "brave.exe");
+        self.prev_on = o.prev || browser;
+        self.next_on = o.next || browser;
         self.head = if pl { "Зараз грає" } else { "На паузі" }.into();
         self.visible = true;
         set_now(&o.app, &o.title);
@@ -937,7 +950,6 @@ impl Card for Media {
             return;
         }
         match id {
-            1 if self.src == "smtc" && !self.prev_on => media_key(0xB1),
             1 => self.send("prev", env),
             2 => {
                 self.send("toggle", env);
@@ -946,7 +958,6 @@ impl Card for Media {
                 self.playing = w;
                 self.head = if w { "Зараз грає" } else { "На паузі" }.into();
             }
-            3 if self.src == "smtc" && !self.next_on => media_key(0xB0),
             3 => self.send("next", env),
             4 if !self.yt => env.toast.push(("Скачати".into(), "Скачування працює лише для YouTube у браузері".into())),
             4 => {
@@ -1023,7 +1034,7 @@ impl Card for Media {
         }
         let yb = top_h + pos_h + 4.0;
         let play = if self.playing { "\u{E769}" } else { "\u{E768}" };
-        let mut btns: Vec<(&str, &T, i32, bool)> = vec![("\u{E892}", &icon_s, 1, true), (play, &icon_p, 2, true), ("\u{E893}", &icon_s, 3, true), ("\u{E896}", &icon_s, 4, self.yt)];
+        let mut btns: Vec<(&str, &T, i32, bool)> = vec![("\u{E892}", &icon_s, 1, self.prev_on), (play, &icon_p, 2, true), ("\u{E893}", &icon_s, 3, self.next_on), ("\u{E896}", &icon_s, 4, self.yt)];
         if !have_ytdlp() {
             btns.pop();
         }
@@ -1036,7 +1047,7 @@ impl Card for Media {
             }
             let mut tt2 = (*t).clone().c(if hov { "#FFFFFF" } else { "#D5DEE7" });
             if !on {
-                tt2 = tt2.op(0.3);
+                tt2 = tt2.op(0.4);
             }
             cv.text(&tt2, g, x + 7.0, yb + (bh - cv.line_h(&tt2)) / 2.0, bw[i]);
             cv.hit(x, yb, bw[i], bh, *id);
