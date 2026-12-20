@@ -1,4 +1,5 @@
 pub mod air;
+pub mod arxiv;
 pub mod alert;
 pub mod battery;
 pub mod calendar;
@@ -8,6 +9,7 @@ pub mod drives;
 pub mod gauges;
 pub mod hist;
 pub mod light;
+pub mod lostfilm;
 pub mod media;
 pub mod moon;
 pub mod net;
@@ -35,6 +37,8 @@ pub fn build(env: &Env) -> Vec<Box<dyn Card>> {
     v.push(Box::new(alert::Alert::new(env)));
     v.push(Box::new(air::Air::new()));
     v.push(Box::new(rates::Rates::new()));
+    v.push(Box::new(lostfilm::LostFilm::new()));
+    v.push(Box::new(arxiv::Arxiv::new()));
     v.push(Box::new(net::Net::new()));
     v.push(Box::new(moon::Moon));
     v.push(Box::new(space::Space::new()));

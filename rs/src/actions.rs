@@ -41,11 +41,14 @@ fn defaults(key: &str, env: &Env) -> Vec<&'static str> {
         "drives" => vec!["explorer", "diskinfo"],
         "net" => vec!["ms-settings:network-status"],
         "rates" => vec!["https://bank.gov.ua/ua/markets/exchangerates"],
+        "lostfilm" => vec!["https://www.lostfilm.tv/new/"],
+        "arxiv" => vec!["https://arxiv.org/list/gr-qc/new"],
         "air" => vec!["https://www.saveecobot.com/"],
         "alert" => vec!["https://alerts.in.ua/"],
         "moon" => vec!["https://www.timeanddate.com/moon/ukraine/kyiv"],
         "space" => vec!["https://www.swpc.noaa.gov/"],
         "light" => vec!["dtek"],
+        "media" => vec!["mediaapp"],
         _ => vec![],
     }
 }
@@ -61,6 +64,7 @@ fn resolve(tok: &str, env: &Env) -> Option<Action> {
             let p = env.cfg.s("argusPath", "D:\\Programs\\TotalCmd\\Utility\\Argus\\Argus.exe");
             if exists(&p) { a("\u{E9D9}", "Argus", p) } else { None }
         }
+        "mediaapp" => a("\u{E8A7}", "Перейти до програми, що грає", "mediaapp".into()),
         "taskmgr" => a("\u{E8A7}", "Диспетчер завдань", "taskmgr".into()),
         "explorer" => a("\u{E8B7}", "Провідник", "explorer".into()),
         "diskinfo" => {
@@ -89,10 +93,13 @@ fn tip_for(key: &str, glyph: &'static str, tip: String) -> String {
         ("battery", _) => "Живлення й сон".into(),
         ("net", _) => "Параметри мережі".into(),
         ("rates", _) => "Курси НБУ".into(),
+        ("lostfilm", _) => "Новинки LostFilm".into(),
+        ("arxiv", _) => "Нові статті arXiv".into(),
         ("air", _) => "Якість повітря".into(),
         ("alert", _) => "Карта тривог".into(),
         ("moon", _) => "Фази Місяця".into(),
         ("space", _) => "Космічна погода".into(),
+        ("media", _) => "Перейти до програми, що грає".into(),
         _ => tip,
     }
 }

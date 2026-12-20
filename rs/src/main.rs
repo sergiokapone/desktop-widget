@@ -46,6 +46,11 @@ struct Placed {
     left: bool,
 }
 
+/// Кількість колонок вертикального режиму: 0 = права, 1 = ліва, 2 = крайня ліва (зліва направо: NCOL-1 .. 0)
+const NCOL: usize = 3;
+/// імена колонок у placement (за номером)
+const COL_NAMES: [&str; NCOL] = ["right", "left", "far"];
+
 /// Тимчасовий підйом віджета над вікнами
 struct Peek {
     born: Instant,
@@ -76,7 +81,9 @@ struct Mon {
 struct App {
     env: Env,
     cards: Vec<Box<dyn Card>>,
-    order: Vec<(usize, bool)>, // (картка, ліва колонка?)
+    order: Vec<(usize, u8)>, // (картка, номер колонки: 0 права, 1 ліва, 2 крайня ліва)
+    spilled: Vec<usize>,     // картки, які автоматично перенесено в третю колонку (фіксуються, коли вмикається режим перетягування)
+    ghost: bool,             // у режимі перетягування порожня колонка зліва як ціль скидання
     rx: Receiver<Msg>,
     cv: Cv,
     dpi: f32,
@@ -141,11 +148,12 @@ impl App {
         let cw = self.env.cfg.width();
         let col_w = cw + 8.0;
         let horiz = self.env.horiz;
-        let mut cols: [Vec<Placed>; 2] = [Vec::new(), Vec::new()]; // 0 = ліва, 1 = права
+        let mut cols: Vec<Vec<Placed>> = (0..NCOL).map(|_| Vec::new()).collect(); // за номером колонки: 0 = права, 1 = ліва, 2.. = лівіше
         self.cv.dry = true;
+        self.ghost = false;
         self.cv.fill_h = 0.0;
         let order = self.order.clone();
-        for (idx, left) in order {
+        for (idx, col) in order {
             if !self.visible(idx) {
                 continue;
             }
@@ -161,9 +169,52 @@ impl App {
                 None => 0.0,
             };
             let h = (c_h + head_h + pad[1] + pad[3] + 2.0 * ch.border).round();
-            cols[if left { 0 } else { 1 }].push(Placed { idx, x: 0.0, y: 0.0, w: card_w, h, head_h, content_w, ch, title, c_h, left });
+            // у горизонтальному режимі лише два ряди: права колонка = верхній ряд, решта = нижній
+            let slot = if horiz { (col as usize).min(1) } else { (col as usize).min(NCOL - 1) };
+            cols[slot].push(Placed { idx, x: 0.0, y: 0.0, w: card_w, h, head_h, content_w, ch, title, c_h, left: col != 0 });
         }
         self.cv.dry = false;
+        // замість стискання всього віджета: якщо колонки не влазять у висоту екрана, останні картки найвищої колонки переходять у третю (крайню ліву).
+        // Лише коли користувач сам нічого не поклав у третю колонку; у режимі перетягування показуємо справжній порядок. Вимкнути: "autoColumn": false
+        if !horiz && !self.edit && cols[NCOL - 1].is_empty() && self.env.cfg.b("autoColumn", true) {
+            let m = &self.mons[self.main_mon];
+            let avail = ((m.wa.bottom - self.anchor.1) as f32 - 14.0 * self.dpi) / self.dpi;
+            let hh = |c: &Vec<Placed>| c.iter().map(|p| p.h + 6.0).sum::<f32>();
+            let mut moved = false;
+            self.spilled.clear();
+            if avail > 300.0 {
+                loop {
+                    let (h0, h1) = (hh(&cols[0]), hh(&cols[1]));
+                    let (src, hm) = if h1 >= h0 { (1, h1) } else { (0, h0) };
+                    if hm <= avail || cols[src].len() <= 1 {
+                        break;
+                    }
+                    let last_h = cols[src].last().map_or(0.0, |p| p.h + 6.0);
+                    if hh(&cols[NCOL - 1]) + last_h > avail {
+                        break;
+                    }
+                    if let Some(p) = cols[src].pop() {
+                        self.spilled.push(p.idx);
+                        cols[NCOL - 1].insert(0, p);
+                    }
+                    moved = true;
+                }
+                // вирівнювання: переносимо далі, поки це зменшує різницю між найвищою колонкою й третьою
+                while moved {
+                    let (h0, h1) = (hh(&cols[0]), hh(&cols[1]));
+                    let (src, hm) = if h1 >= h0 { (1, h1) } else { (0, h0) };
+                    let hf = hh(&cols[NCOL - 1]);
+                    let last_h = cols[src].last().map_or(0.0, |p| p.h + 6.0);
+                    if cols[src].len() <= 1 || hf + last_h >= hm - last_h {
+                        break;
+                    }
+                    if let Some(p) = cols[src].pop() {
+                        self.spilled.push(p.idx);
+                        cols[NCOL - 1].insert(0, p);
+                    }
+                }
+            }
+        }
         if horiz {
             // два ряди (WrapPanel): основні картки зверху, додаткові знизу; ширина ряду в «одиницях» картки, широкі займають дві
             let units = |p: &Placed| if p.w > cw + 1.0 { 2 } else { 1 };
@@ -174,7 +225,7 @@ impl App {
             let row_w = ncols as f32 * col_w;
             let mut y = 0.0;
             let mut all = Vec::new();
-            for k in [1usize, 0usize] {
+            for k in [0usize, 1usize] {
                 let row = std::mem::take(&mut cols[k]);
                 let mut line: Vec<Placed> = Vec::new();
                 let mut x = 0.0;
@@ -212,10 +263,12 @@ impl App {
             }
             return (all, row_w, y.max(10.0));
         }
-        let mut x = 0.0;
-        let mut heights = [0.0f32; 2];
-        let mut ncols = 0;
-        for k in 0..2 {
+        // зліва направо: найбільший номер колонки першим; у режимі перетягування порожня крайня ліва колонка лишається місцем для скидання
+        self.ghost = self.edit && cols[NCOL - 1].is_empty();
+        let mut x = if self.ghost { col_w } else { 0.0 };
+        let mut heights = vec![0.0f32; NCOL];
+        let mut ncols = if self.ghost { 1 } else { 0 };
+        for k in (0..NCOL).rev() {
             if cols[k].is_empty() {
                 continue;
             }
@@ -230,12 +283,26 @@ impl App {
             ncols += 1;
         }
         // коротша колонка добирає висоти: її остання картка розтягується до низу
-        let hmax = heights[0].max(heights[1]);
+        let hmax = heights.iter().cloned().fold(0.0f32, f32::max);
         if ncols > 1 {
-            for k in 0..2 {
-                if !cols[k].is_empty() && hmax - heights[k] > 1.0 {
+            for k in 0..NCOL {
+                let d = hmax - heights[k];
+                if cols[k].is_empty() || d <= 1.0 {
+                    continue;
+                }
+                if d <= 60.0 {
+                    // невелика різниця: добирає остання картка
                     if let Some(l) = cols[k].last_mut() {
-                        l.h += hmax - heights[k];
+                        l.h += d;
+                    }
+                } else {
+                    // велика різниця: порівну між усіма картками колонки, щоб одна не ставала гігантською
+                    let per = d / cols[k].len() as f32;
+                    let mut y = 0.0;
+                    for p in cols[k].iter_mut() {
+                        p.h += per;
+                        p.y = y;
+                        y += p.h + 6.0;
                     }
                 }
             }
@@ -458,6 +525,20 @@ impl App {
         self.cv.hover = self.hover;
         self.cv.clear();
         let light = self.light();
+        if self.ghost {
+            // порожня крайня ліва колонка: ціль для скидання картки
+            let hot = matches!(self.cdrag.as_ref().and_then(|c| c.drop), Some((usize::MAX, _)));
+            let gw = self.env.cfg.width();
+            self.cv.ox = 0.0;
+            self.cv.oy = 0.0;
+            self.cv.card = usize::MAX;
+            self.cv.light = false;
+            self.cv.rect(0.0, 0.0, gw, hl, 10.0, hex(if hot { "#3347A8FF" } else { "#1247A8FF" }));
+            self.cv.rect_line(0.0, 0.0, gw, hl, 10.0, hex(if hot { "#9AD0FF" } else { "#6647A8FF" }), if hot { 2.0 } else { 1.0 });
+            let gt = T::new(10.5).semi().c("#9AD0FF").center().wrap();
+            let (_, th) = self.cv.measure(&gt, "Нова колонка: перетягніть картку сюди", gw - 24.0);
+            self.cv.text(&gt, "Нова колонка: перетягніть картку сюди", 12.0, (hl - th) / 2.0, gw - 24.0);
+        }
         for p in &placed {
             let warn = self.cards[p.idx].warn();
             if !p.ch.plain {
@@ -691,9 +772,15 @@ impl App {
     }
 
     fn save_placement(&mut self) {
-        let keys = |left: bool| -> Vec<serde_json::Value> { self.order.iter().filter(|(_, l)| *l == left).map(|(i, _)| serde_json::Value::String(self.cards[*i].key())).collect() };
-        let (r, l) = (keys(false), keys(true));
-        self.env.cfg.v["placement"] = serde_json::json!({ "right": r, "left": l });
+        let keys = |col: u8| -> Vec<serde_json::Value> { self.order.iter().filter(|(_, c)| *c == col).map(|(i, _)| serde_json::Value::String(self.cards[*i].key())).collect() };
+        let mut pl = serde_json::json!({ "right": keys(0), "left": keys(1) });
+        for (c, name) in COL_NAMES.iter().enumerate().skip(2) {
+            let k = keys(c as u8);
+            if !k.is_empty() {
+                pl[*name] = serde_json::Value::Array(k);
+            }
+        }
+        self.env.cfg.v["placement"] = pl;
         self.save();
     }
 
@@ -702,12 +789,18 @@ impl App {
         let (Some((t, after)), true) = (cd.drop, cd.moved) else { return };
         let Some(pos) = self.order.iter().position(|(i, _)| *i == cd.idx) else { return };
         let item = self.order.remove(pos);
+        if t == usize::MAX {
+            // скидання в порожню крайню ліву колонку
+            self.order.push((item.0, (NCOL - 1) as u8));
+            self.save_placement();
+            return;
+        }
         let Some(tp) = self.order.iter().position(|(i, _)| *i == t) else {
             self.order.insert(pos, item);
             return;
         };
-        let left = self.order[tp].1;
-        self.order.insert(if after { tp + 1 } else { tp }, (item.0, left));
+        let col = self.order[tp].1;
+        self.order.insert(if after { tp + 1 } else { tp }, (item.0, col));
         self.save_placement();
     }
 
@@ -717,7 +810,9 @@ impl App {
         let Some(cd) = &self.cdrag else { return };
         let me = cd.idx;
         let mut drop = None;
-        if let Some(p) = self.placed.iter().find(|p| p.idx != me && x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h) {
+        if self.ghost && x < self.env.cfg.width() + 8.0 {
+            drop = Some((usize::MAX, true));
+        } else if let Some(p) = self.placed.iter().find(|p| p.idx != me && x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h) {
             drop = Some((p.idx, if self.env.horiz { x > p.x + p.w / 2.0 } else { y > p.y + p.h / 2.0 }));
         } else if let Some(n) = self.placed.iter().filter(|p| p.idx != me).min_by(|a, b| ((a.x + a.w / 2.0 - x).abs()).partial_cmp(&(b.x + b.w / 2.0 - x).abs()).unwrap()) {
             // порожнє місце: у кінець найближчої колонки або на найближче місце за висотою
@@ -740,15 +835,15 @@ impl App {
 
     fn menu_state(&self) -> shell::MenuState {
         // порядок як на екрані: спершу права колонка (верхній ряд), потім ліва (нижній); назви телефонів - з іменем
-        let mut ord: Vec<(usize, bool)> = self.order.iter().filter(|(_, l)| !*l).copied().collect();
-        ord.extend(self.order.iter().filter(|(_, l)| *l).copied());
+        let mut ord: Vec<(usize, u8)> = self.order.clone();
+        ord.sort_by_key(|(_, c)| *c); // стабільно: спершу права колонка, далі лівіші
         let keys = ord
             .iter()
-            .map(|(i, left)| {
+            .map(|(i, col)| {
                 let c = &self.cards[*i];
                 let k = c.key();
                 let label = if k.starts_with("phone") { c.title().unwrap_or_else(|| shell::card_name(&k)) } else { shell::card_name(&k) };
-                (*i, k.clone(), label, self.env.cfg.show(&k), *left)
+                (*i, k.clone(), label, self.env.cfg.show(&k), *col)
             })
             .collect();
         let led = match self.env.cfg.get("diskLeds") {
@@ -765,6 +860,16 @@ impl App {
         match id {
             0 => {}
             ID_EDIT => {
+                if !self.edit && !self.env.horiz && !self.spilled.is_empty() {
+                    // що автоматично пішло в третю колонку, у режимі перетягування стає справжнім розташуванням
+                    let sp = std::mem::take(&mut self.spilled);
+                    for (i, c) in self.order.iter_mut() {
+                        if sp.contains(i) {
+                            *c = (NCOL - 1) as u8;
+                        }
+                    }
+                    self.save_placement();
+                }
                 self.edit = !self.edit;
                 self.edit_until = Instant::now() + std::time::Duration::from_secs(120);
                 self.cdrag = None;
@@ -1368,20 +1473,20 @@ fn main() {
         let cards = cards::build(&env);
 
         // порядок і колонки з placement (як у старому віджеті)
-        let mut order: Vec<(usize, bool)> = Vec::new();
+        let mut order: Vec<(usize, u8)> = Vec::new();
         let keys: Vec<String> = cards.iter().map(|c| c.key()).collect();
-        for (side, left) in [("right", false), ("left", true)] {
+        for (col, side) in COL_NAMES.iter().enumerate() {
             for k in env.cfg.placement(side) {
                 if let Some(i) = keys.iter().position(|x| *x == k) {
                     if !order.iter().any(|(j, _)| *j == i) {
-                        order.push((i, left));
+                        order.push((i, col as u8));
                     }
                 }
             }
         }
         for (i, c) in cards.iter().enumerate() {
             if !order.iter().any(|(j, _)| *j == i) {
-                order.push((i, c.title().is_some()));
+                order.push((i, if c.title().is_some() { 1 } else { 0 }));
             }
         }
 
@@ -1418,6 +1523,8 @@ fn main() {
             refresh_until: None,
             sys_light: shell::system_light(),
             bar_open: false,
+            ghost: false,
+            spilled: vec![],
             pending_menu: false,
             last_sec: 99,
             frames: 0,

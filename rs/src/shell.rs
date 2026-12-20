@@ -113,6 +113,10 @@ pub fn open_target(t: &str) {
     let t = t.to_string();
     std::thread::spawn(move || unsafe {
         let (file, args) = match t.as_str() {
+            "mediaapp" => {
+                crate::cards::media::focus_player();
+                return;
+            }
             "taskmgr" => ("taskmgr.exe".to_string(), None),
             "explorer" => ("explorer.exe".to_string(), Some("shell:MyComputerFolder")),
             _ => (t.clone(), None),
@@ -190,6 +194,8 @@ pub fn card_name(k: &str) -> String {
         "alert" => "Тривога",
         "air" => "Повітря й УФ",
         "rates" => "Курс НБУ",
+        "lostfilm" => "LostFilm",
+        "arxiv" => "arXiv",
         "net" => "Мережа",
         "moon" => "Місяць і день",
         "space" => "Сонце й космічна погода",
@@ -244,6 +250,8 @@ fn emoji_of(k: &str) -> Option<&'static str> {
         "alert" => "1f6a8",
         "air" => "1f343",
         "rates" => "1f4b0",
+        "lostfilm" => "1f4fa",
+        "arxiv" => "1f4dc",
         "net" => "1f310",
         "moon" => "1f319",
         "phone" => "1f4f1",
@@ -349,7 +357,7 @@ pub struct MenuState {
     pub mons: Vec<(String, bool)>, // підписи моніторів (основний першим) і чи вибраний
     pub locked: bool,
     pub mirror: bool,
-    pub keys: Vec<(usize, String, String, bool, bool)>, // індекс картки, ключ, назва, показується, у лівій колонці
+    pub keys: Vec<(usize, String, String, bool, u8)>, // індекс картки, ключ, назва, показується, номер колонки
     pub drives_show: String,
     pub led_mode: String,
 }
@@ -401,12 +409,12 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         sep(m);
         // Віджети
         let shows = CreatePopupMenu().unwrap();
-        let mut prev_left: Option<bool> = None;
-        for (idx, k, label, on, left) in st.keys.iter() {
-            if prev_left == Some(false) && *left {
+        let mut prev_col: Option<u8> = None;
+        for (idx, k, label, on, col) in st.keys.iter() {
+            if prev_col.map_or(false, |p| p != *col) {
                 sep(shows);
             }
-            prev_left = Some(*left);
+            prev_col = Some(*col);
             add_ico(shows, ID_SHOW + idx, label, *on, k);
         }
         if st.only_shows {

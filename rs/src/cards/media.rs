@@ -84,6 +84,82 @@ fn hms(ms: i64) -> String {
     }
 }
 
+/// що зараз грає: (джерело - ім'я програми або AUMID, назва треку); для кнопки «Перейти до програми»
+static NOW: std::sync::Mutex<(String, String)> = std::sync::Mutex::new((String::new(), String::new()));
+
+fn set_now(app: &str, title: &str) {
+    if let Ok(mut n) = NOW.lock() {
+        *n = (app.to_string(), title.to_string());
+    }
+}
+
+/// ім'я exe програми за AUMID із системної медіапанелі
+fn exe_of(app: &str) -> String {
+    let a = app.rsplit('!').next().unwrap_or(app).to_lowercase();
+    for (k, v) in [("vivaldi", "vivaldi.exe"), ("chrome", "chrome.exe"), ("msedge", "msedge.exe"), ("edge", "msedge.exe"), ("firefox", "firefox.exe"), ("spotify", "spotify.exe"), ("aimp", "aimp.exe"), ("opera", "opera.exe"), ("brave", "brave.exe")] {
+        if a.contains(k) {
+            return v.to_string();
+        }
+    }
+    let a = a.strip_suffix(".exe").unwrap_or(&a).rsplit('.').next().unwrap_or("").to_string();
+    format!("{a}.exe")
+}
+
+/// Виводить на передній план вікно програми, що грає: спершу те, у чиєму заголовку є назва треку (вкладка браузера), інакше будь-яке головне вікно
+pub fn focus_player() {
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    let (app, title) = NOW.lock().map(|n| n.clone()).unwrap_or_default();
+    if app.is_empty() {
+        return;
+    }
+    let exe = exe_of(&app);
+    let title = title.to_lowercase();
+    struct Ctx {
+        exe: String,
+        title: String,
+        best: Option<HWND>,
+        any: Option<HWND>,
+    }
+    unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> windows::core::BOOL {
+        let c = &mut *(lp.0 as *mut Ctx);
+        if !IsWindowVisible(h).as_bool() || GetWindow(h, GW_OWNER).map_or(false, |o| !o.is_invalid()) || GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 {
+            return windows::core::BOOL(1);
+        }
+        let mut buf = [0u16; 512];
+        let n = GetWindowTextW(h, &mut buf) as usize;
+        if n == 0 {
+            return windows::core::BOOL(1);
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let Ok(ph) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return windows::core::BOOL(1) };
+        let mut path = [0u16; 520];
+        let mut len = path.len() as u32;
+        let ok = QueryFullProcessImageNameW(ph, PROCESS_NAME_WIN32, windows::core::PWSTR(path.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(ph);
+        if ok {
+            let p = String::from_utf16_lossy(&path[..len as usize]).to_lowercase();
+            if p.rsplit('\\').next() == Some(c.exe.as_str()) {
+                c.any.get_or_insert(h);
+                if !c.title.is_empty() && String::from_utf16_lossy(&buf[..n]).to_lowercase().contains(&c.title) && c.best.is_none() {
+                    c.best = Some(h);
+                }
+            }
+        }
+        windows::core::BOOL(1)
+    }
+    let mut ctx = Ctx { exe, title, best: None, any: None };
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
+        if let Some(h) = ctx.best.or(ctx.any) {
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(h);
+        }
+    }
+}
+
 fn app_label(a: &str) -> String {
     let a = a.rsplit('!').next().unwrap_or(a);
     let a = a.strip_suffix(".exe").unwrap_or(a);
@@ -236,6 +312,8 @@ pub struct Media {
     next_on: bool,
     // оптимістичний стан після кліку: SMTC/AIMP оновлюються із запізненням, тому до підтвердження (або 2,5 с) показуємо бажаний
     want: Option<(bool, std::time::Instant)>,
+    // під час зміни треку в браузері SMTC на мить віддає порожнє: картку ховаємо, лише якщо треку немає довше за кілька секунд (інакше віджет смикається)
+    gone: Option<std::time::Instant>,
 }
 
 impl Media {
@@ -259,6 +337,7 @@ impl Media {
             prev_on: true,
             next_on: true,
             want: None,
+            gone: None,
         }
     }
     /// фактичний стан відтворення з урахуванням щойно натиснутої кнопки
@@ -363,14 +442,24 @@ impl Media {
                 self.next_on = true;
                 self.head = if pl { "Зараз грає" } else { "На паузі" }.into();
                 self.visible = true;
+                self.gone = None;
+                set_now("aimp", &self.title);
                 return;
             }
         }
         if !smtc_on {
+            if self.visible {
+                let t = *self.gone.get_or_insert_with(std::time::Instant::now);
+                if t.elapsed() < std::time::Duration::from_secs(6) {
+                    return; // тримаємо попередній стан картки
+                }
+            }
             self.src = "";
             self.visible = false;
+            self.gone = None;
             return;
         }
+        self.gone = None;
         self.src = "smtc";
         let k = format!("{}|{}|{}", o.app, o.title, o.artist);
         if k != self.key {
@@ -391,6 +480,7 @@ impl Media {
         self.next_on = o.next;
         self.head = if pl { "Зараз грає" } else { "На паузі" }.into();
         self.visible = true;
+        set_now(&o.app, &o.title);
     }
 }
 

@@ -47,7 +47,9 @@
     "space": true,
     "media": true,
     "tv": true,
-    "timer": true
+    "timer": true,
+    "lostfilm": true,
+    "arxiv": true
   },
   "lightChannelSeconds": 300,
   "alertRegion": "м. Київ",
@@ -62,6 +64,8 @@
     "XPT"
   ],
   "ratesMinutes": 60,
+  "lostfilm": [],
+  "arxiv": ["gr-qc"],
   "pingHost": "1.1.1.1",
   "adbPath": "",
   "scrcpyPath": "",
