@@ -30,6 +30,14 @@ fn aimp_prop(p: usize) -> i32 {
     }
     r as i32
 }
+fn aimp_seek(ms: i64) {
+    if let Some(h) = aimp_wnd() {
+        let mut r = 0usize;
+        unsafe {
+            let _ = SendMessageTimeoutW(h, WM_AIMP_PROPERTY, WPARAM(0x20 | 1), LPARAM(ms as isize), SMTO_ABORTIFHUNG, 300, Some(&mut r));
+        }
+    }
+}
 fn aimp_cmd(c: usize) {
     if let Some(h) = aimp_wnd() {
         unsafe {
@@ -443,6 +451,10 @@ fn smtc_loop(stop: &AtomicBool, cmds: &std::sync::mpsc::Receiver<String>, emit: 
         let sess = mgr.GetCurrentSession().ok();
         while let Ok(c) = cmds.try_recv() {
             if let Some(s) = &sess {
+                if let Some(ms) = c.strip_prefix("seek:").and_then(|v| v.parse::<i64>().ok()) {
+                    let _ = s.TryChangePlaybackPositionAsync(ms * 10_000).and_then(|o| o.get());
+                    continue;
+                }
                 let _ = match c.as_str() {
                     "toggle" => s.TryTogglePlayPauseAsync().and_then(|o| o.get()),
                     "next" => s.TrySkipNextAsync().and_then(|o| o.get()),
@@ -458,12 +470,36 @@ fn smtc_loop(stop: &AtomicBool, cmds: &std::sync::mpsc::Receiver<String>, emit: 
                 Ok(p) => {
                     let pb = s.GetPlaybackInfo().ok();
                     let ctl = pb.as_ref().and_then(|x| x.Controls().ok());
+                    let playing = pb.as_ref().and_then(|x| x.PlaybackStatus().ok()) == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+                    // позиція/тривалість у мс (позиція - знімок на мить LastUpdatedTime, тому на ходу додаємо минулий час)
+                    let (mut tpos, mut tdur) = (-1i64, -1i64);
+                    if let Ok(tl) = s.GetTimelineProperties() {
+                        let ms = |d: windows::Foundation::TimeSpan| d.Duration / 10_000;
+                        let start = tl.StartTime().map(ms).unwrap_or(0);
+                        let end = tl.EndTime().map(ms).unwrap_or(0);
+                        let mut pos = tl.Position().map(ms).unwrap_or(0);
+                        if playing {
+                            if let Ok(lu) = tl.LastUpdatedTime() {
+                                let now_ft = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0) + 11_644_473_600_000) * 10_000;
+                                let el = (now_ft - lu.UniversalTime) / 10_000;
+                                if (0..6 * 3_600_000).contains(&el) {
+                                    pos += el;
+                                }
+                            }
+                        }
+                        if end - start > 1000 {
+                            tdur = end - start;
+                            tpos = (pos - start).clamp(0, tdur);
+                        }
+                    }
                     let j = serde_json::json!({
+                        "tpos": tpos,
+                        "tdur": tdur,
                         "on": true,
                         "app": s.SourceAppUserModelId().map(|x| x.to_string()).unwrap_or_default(),
                         "title": p.Title().map(|x| x.to_string()).unwrap_or_default(),
                         "artist": p.Artist().map(|x| x.to_string()).unwrap_or_default(),
-                        "playing": pb.as_ref().and_then(|x| x.PlaybackStatus().ok()) == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing),
+                        "playing": playing,
                         "next": ctl.as_ref().and_then(|c| c.IsNextEnabled().ok()).unwrap_or(false),
                         "prev": ctl.as_ref().and_then(|c| c.IsPreviousEnabled().ok()).unwrap_or(false),
                     });
@@ -536,6 +572,8 @@ struct Smtc {
     playing: bool,
     next: bool,
     prev: bool,
+    tpos: i64,
+    tdur: i64,
 }
 
 pub struct Media {
@@ -554,6 +592,11 @@ pub struct Media {
     artist: String,
     app: String,
     pos: Option<f32>,
+    dur_ms: i64,
+    // згладжена позиція (мс) і момент її зняття; seek - ціль останньої перемотки (плеєр кілька секунд віддає застаріле)
+    pms: i64,
+    pms_at: Option<std::time::Instant>,
+    seek: Option<(i64, std::time::Instant)>,
     playing: bool,
     prev_on: bool,
     next_on: bool,
@@ -585,6 +628,10 @@ impl Media {
             artist: String::new(),
             app: String::new(),
             pos: None,
+            dur_ms: 0,
+            pms: 0,
+            pms_at: None,
+            seek: None,
             playing: false,
             prev_on: true,
             next_on: true,
@@ -645,6 +692,28 @@ impl Media {
             None => env.log("media cmd: потік не запущено"),
         }
     }
+    /// позиція, що не смикається: після перемотки тримаємо ціль, поки плеєр не наздожене; дрібні відкати назад ігноруємо
+    fn smooth(&mut self, reported: i64) -> i64 {
+        let now = std::time::Instant::now();
+        let adv = |ms: i64, at: std::time::Instant, play: bool| if play { ms + at.elapsed().as_millis() as i64 } else { ms };
+        let mut v = reported;
+        if let Some((t, at)) = self.seek {
+            let want = adv(t, at, self.playing);
+            if at.elapsed().as_secs() < 5 && (reported - want).abs() > 3000 {
+                v = want;
+            } else {
+                self.seek = None;
+            }
+        } else if let Some(at) = self.pms_at {
+            let exp = adv(self.pms, at, self.playing);
+            if self.playing && reported < exp && exp - reported < 3000 {
+                v = exp;
+            }
+        }
+        self.pms = v;
+        self.pms_at = Some(now);
+        v
+    }
     fn set_cover_dir(&mut self, dir: &str) {
         if self.cover_dir.as_deref() == Some(dir) {
             return;
@@ -678,14 +747,18 @@ impl Media {
                 if k != self.key {
                     self.key = k;
                     self.cover_dir = Some("?".into());
+                    self.seek = None;
+                    self.pms_at = None;
                 }
                 let dir = std::path::Path::new(&ai[3]).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
                 self.set_cover_dir(&dir);
                 self.title = title;
                 self.artist = ai[1].clone();
                 let dur: i64 = ai[6].parse().unwrap_or(0);
-                let pos = aimp_prop(0x20) as i64;
+                let mut pos = aimp_prop(0x20) as i64;
                 if dur > 0 && pos >= 0 {
+                    pos = self.smooth(pos).clamp(0, dur);
+                    self.dur_ms = dur;
                     self.pos = Some((pos as f32 / dur as f32).min(1.0));
                     self.app = format!("AIMP · {} / {}", hms(pos), hms(dur));
                 } else {
@@ -721,6 +794,8 @@ impl Media {
         if k != self.key {
             self.key = k.clone();
             self.cover_dir = None;
+            self.seek = None;
+            self.pms_at = None;
         }
         self.art = match &self.smtc_art {
             Some((ak, p)) if *ak == k => Some(p.clone()),
@@ -728,8 +803,15 @@ impl Media {
         };
         self.title = o.title.clone();
         self.artist = o.artist.clone();
-        self.app = app_label(&o.app);
-        self.pos = None;
+        if o.tdur > 0 && o.tpos >= 0 {
+            self.dur_ms = o.tdur;
+            let tp = self.smooth(o.tpos).clamp(0, o.tdur);
+            self.pos = Some((tp as f32 / o.tdur as f32).min(1.0));
+            self.app = format!("{} · {} / {}", app_label(&o.app), hms(tp), hms(o.tdur));
+        } else {
+            self.pos = None;
+            self.app = app_label(&o.app);
+        }
         let pl = self.eff(o.playing);
         self.playing = pl;
         self.prev_on = o.prev;
@@ -821,12 +903,31 @@ impl Card for Media {
                     playing: j["playing"].as_bool().unwrap_or(false),
                     next: j["next"].as_bool().unwrap_or(false),
                     prev: j["prev"].as_bool().unwrap_or(false),
+                    tpos: j["tpos"].as_i64().unwrap_or(-1),
+                    tdur: j["tdur"].as_i64().unwrap_or(-1),
                 });
             }
         }
         self.show();
     }
     fn click(&mut self, id: i32, env: &mut Env) {
+        if (100..200).contains(&id) {
+            if self.pos.is_some() && self.dur_ms > 0 {
+                let f = ((id - 100) as f32 + 0.5) / 100.0;
+                let ms = (self.dur_ms as f32 * f) as i64;
+                self.pos = Some(f);
+                let now = std::time::Instant::now();
+                self.seek = Some((ms, now));
+                self.pms = ms;
+                self.pms_at = Some(now);
+                if self.src == "aimp" {
+                    aimp_seek(ms);
+                } else {
+                    self.send(&format!("seek:{ms}"), env);
+                }
+            }
+            return;
+        }
         match id {
             1 => self.send("prev", env),
             2 => {
@@ -904,6 +1005,11 @@ impl Card for Media {
             let y = top_h + 6.0;
             cv.rect(0.0, y, w, 3.0, 1.5, hex("#33FFFFFF"));
             cv.rect(0.0, y, (w * f).max(1.0), 3.0, 1.5, hex("#3FA7FF"));
+            // клік по смузі = перемотування: 100 вузьких зон, id 100..199
+            let seg = w / 100.0;
+            for i in 0..100 {
+                cv.hit(i as f32 * seg, y - 5.0, seg + 0.5, 13.0, 100 + i);
+            }
         }
         let yb = top_h + pos_h + 4.0;
         let play = if self.playing { "\u{E769}" } else { "\u{E768}" };

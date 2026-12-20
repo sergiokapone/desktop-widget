@@ -1,6 +1,6 @@
 // arXiv: останні статті з вибраних категорій, по одній каруселлю (назва, автор, категорія, дата).
 // Клік відкриває статтю, колесо гортає, точки - вибір. API export.arxiv.org (без ключа).
-// config.json: "arxiv": ["gr-qc", "hep-th"] (типово gr-qc), "arxivMax" (5), "arxivMinutes" (30), "arxivSeconds" (12).
+// config.json: "arxiv": ["gr-qc", "hep-th"] (без цього ключа картки немає), "arxivMax" (5), "arxivMinutes" (30), "arxivSeconds" (12).
 use crate::card::*;
 use crate::gfx::*;
 use chrono::{DateTime, Local};
@@ -78,14 +78,16 @@ impl Card for Arxiv {
     fn tick(&mut self, env: &mut Env) {
         if self.next.map_or(true, |n| env.now >= n) {
             self.next = Some(env.now + chrono::Duration::minutes(env.cfg.i("arxivMinutes", 30).max(10)));
-            let mut cats = env.cfg.strs("arxiv");
-            if cats.is_empty() {
-                cats.push("gr-qc".into());
-            }
+            let cats = env.cfg.strs("arxiv");
             self.cats = cats.join(", ");
-            let q = cats.iter().map(|c| format!("cat:{c}")).collect::<Vec<_>>().join("+OR+");
-            let n = env.cfg.i("arxivMax", 5).clamp(1, 15);
-            env.fetch("arxiv|feed", &format!("https://export.arxiv.org/api/query?search_query={q}&sortBy=submittedDate&sortOrder=descending&max_results={n}"), vec![]);
+            if cats.is_empty() {
+                // без категорій у конфігу картки немає
+                self.items.clear();
+            } else {
+                let q = cats.iter().map(|c| format!("cat:{c}")).collect::<Vec<_>>().join("+OR+");
+                let n = env.cfg.i("arxivMax", 5).clamp(1, 15);
+                env.fetch("arxiv|feed", &format!("https://export.arxiv.org/api/query?search_query={q}&sortBy=submittedDate&sortOrder=descending&max_results={n}"), vec![]);
+            }
         }
         let n = self.items.len();
         if n > 1 && !self.hover && self.adv.map_or(true, |a| env.now >= a) {
