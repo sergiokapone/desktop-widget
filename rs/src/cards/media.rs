@@ -32,10 +32,10 @@ fn aimp_prop(p: usize) -> i32 {
 }
 /// мультимедійна клавіша (браузер може обробити її, навіть коли SMTC повідомляє «наступний/попередній недоступний»)
 fn media_key(vk: u8) {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP};
     unsafe {
-        keybd_event(vk, 0, KEYBD_EVENT_FLAGS(0), 0);
-        keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+        keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY, 0);
+        keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
     }
 }
 fn aimp_seek(ms: i64) {
@@ -458,25 +458,39 @@ fn smtc_loop(stop: &AtomicBool, cmds: &std::sync::mpsc::Receiver<String>, emit: 
     while !stop.load(Ordering::Relaxed) {
         let sess = mgr.GetCurrentSession().ok();
         while let Ok(c) = cmds.try_recv() {
+            if sess.is_none() && (c == "next" || c == "prev") {
+                media_key(if c == "next" { 0xB0 } else { 0xB1 });
+                emit(serde_json::json!({ "log": format!("media {c}: немає сесії SMTC, надіслано мультимедійну клавішу") }).to_string());
+            }
             if let Some(s) = &sess {
                 if let Some(ms) = c.strip_prefix("seek:").and_then(|v| v.parse::<i64>().ok()) {
                     let _ = s.TryChangePlaybackPositionAsync(ms * 10_000).and_then(|o| o.get());
                     continue;
                 }
                 // браузери (Vivaldi) часто віддають «наступний/попередній недоступний», хоча на самій сторінці вони є: якщо SMTC відмовив - шлемо мультимедійну клавішу
+                let log = |m: String| emit(serde_json::json!({ "log": m }).to_string());
+                let ctl = s.GetPlaybackInfo().ok().and_then(|x| x.Controls().ok());
                 match c.as_str() {
                     "toggle" => {
-                        let _ = s.TryTogglePlayPauseAsync().and_then(|o| o.get());
+                        let r = s.TryTogglePlayPauseAsync().and_then(|o| o.get());
+                        log(format!("media toggle: {r:?}"));
                     }
                     "next" => {
-                        if !s.TrySkipNextAsync().and_then(|o| o.get()).unwrap_or(false) {
+                        let en = ctl.as_ref().and_then(|c| c.IsNextEnabled().ok()).unwrap_or(false);
+                        // «увімкнено» - просимо SMTC; «недоступно» (браузери брешуть) або відмова - шлемо мультимедійну клавішу
+                        let ok = en && s.TrySkipNextAsync().and_then(|o| o.get()).unwrap_or(false);
+                        if !ok {
                             media_key(0xB0);
                         }
+                        log(format!("media next: enabled={en} smtc_ok={ok} key={}", !ok));
                     }
                     _ => {
-                        if !s.TrySkipPreviousAsync().and_then(|o| o.get()).unwrap_or(false) {
+                        let en = ctl.as_ref().and_then(|c| c.IsPreviousEnabled().ok()).unwrap_or(false);
+                        let ok = en && s.TrySkipPreviousAsync().and_then(|o| o.get()).unwrap_or(false);
+                        if !ok {
                             media_key(0xB1);
                         }
+                        log(format!("media prev: enabled={en} smtc_ok={ok} key={}", !ok));
                     }
                 }
                 std::thread::sleep(std::time::Duration::from_millis(300));
@@ -628,6 +642,11 @@ pub struct Media {
     yt_at: Option<std::time::Instant>,
     yt_dirty: bool,
     yt_busy: bool,
+    // стабільний макет при зміні треку: слот обкладинки й висота верху тримаються, поки грає той самий плеєр (інакше картка стрибає й зсуває сусідні)
+    hold_app: String,
+    hold_art: bool,
+    hold_h: f32,
+    key_at: Option<std::time::Instant>,
 }
 
 impl Media {
@@ -660,6 +679,10 @@ impl Media {
             yt_at: None,
             yt_dirty: false,
             yt_busy: false,
+            hold_app: String::new(),
+            hold_art: false,
+            hold_h: 0.0,
+            key_at: None,
         }
     }
     /// фактичний стан відтворення з урахуванням щойно натиснутої кнопки
@@ -762,6 +785,11 @@ impl Media {
             if let Some(ai) = aimp_info() {
                 self.src = "aimp";
                 let title = if !ai[5].is_empty() { ai[5].clone() } else { std::path::Path::new(&ai[3]).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default() };
+                if self.hold_app != "aimp" {
+                    self.hold_app = "aimp".into();
+                    self.hold_art = false;
+                    self.hold_h = 0.0;
+                }
                 let k = format!("aimp|{title}");
                 if k != self.key {
                     self.key = k;
@@ -805,19 +833,31 @@ impl Media {
             self.src = "";
             self.visible = false;
             self.gone = None;
+            self.hold_app.clear();
+            self.hold_art = false;
+            self.hold_h = 0.0;
             return;
         }
         self.gone = None;
         self.src = "smtc";
         let k = format!("{}|{}|{}", o.app, o.title, o.artist);
+        if o.app != self.hold_app {
+            self.hold_app = o.app.clone();
+            self.hold_art = false;
+            self.hold_h = 0.0;
+            self.art = None;
+        }
         if k != self.key {
             self.key = k.clone();
             self.cover_dir = None;
             self.seek = None;
             self.pms_at = None;
+            self.key_at = Some(std::time::Instant::now());
         }
+        // нова обкладинка приходить із запізненням: до її появи (до 6 с) лишаємо попередню, щоб макет не стрибав
         self.art = match &self.smtc_art {
             Some((ak, p)) if *ak == k => Some(p.clone()),
+            _ if self.art.is_some() && self.key_at.map_or(false, |t| t.elapsed().as_secs() < 6) => self.art.take(),
             _ => None,
         };
         self.title = o.title.clone();
@@ -913,6 +953,10 @@ impl Card for Media {
                 }
             }
         } else if let Ok(j) = serde_json::from_str::<Value>(&ln) {
+            if let Some(m) = j["log"].as_str() {
+                env.log(m);
+                return;
+            }
             if let Some(e) = j["error"].as_str() {
                 env.log(&format!("media: {e}"));
             } else {
@@ -985,7 +1029,8 @@ impl Card for Media {
         let tt = T::new(11.0).semi().wrap();
         let ta = T::new(9.5).op(0.85).trim();
         let tp = T::new(9.0).op(0.55).trim();
-        let art_w = if self.art.is_some() { 52.0 } else { 0.0 };
+        self.hold_art |= self.art.is_some();
+        let art_w = if self.hold_art { 52.0 } else { 0.0 };
         let tw = w - art_w;
         let lh = 14.5f32;
         // назва: рівно 2 рядки максимум (BlockLineHeight 14,5), хвіст - трикрапка
@@ -1004,7 +1049,8 @@ impl Card for Media {
         let ah = if self.artist.is_empty() { 0.0 } else { cv.line_h(&ta) };
         let ph = cv.line_h(&tp);
         let txt_h = th + ah + ph;
-        let top_h = txt_h.max(if self.art.is_some() { 44.0 } else { 0.0 });
+        let top_h = txt_h.max(if self.hold_art { 44.0 } else { 0.0 }).max(self.hold_h);
+        self.hold_h = top_h;
         let pos_h = if self.pos.is_some() { 6.0 + 3.0 } else { 0.0 };
         let icon_s = T::new(14.0).mdl();
         let icon_p = T::new(16.0).mdl();
@@ -1015,6 +1061,8 @@ impl Card for Media {
         }
         if let Some(a) = &self.art {
             cv.image(a, 0.0, 0.0, 44.0, 44.0, 5.0);
+        } else if self.hold_art {
+            cv.rect(0.0, 0.0, 44.0, 44.0, 5.0, hex("#14FFFFFF")); // місце під обкладинку, поки вантажиться
         }
         let ty = (top_h - txt_h) / 2.0;
         cv.text(&tt, &title, art_w, ty, tw);
