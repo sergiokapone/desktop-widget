@@ -16,11 +16,12 @@ pub struct Rates {
     rows: Vec<Row>,
     title: String,
     tom_date: String,
+    series: Vec<(String, Vec<f64>)>, // 30 днів для підказки
 }
 
 impl Rates {
     pub fn new() -> Rates {
-        Rates { next: None, rows: vec![], title: "Курс НБУ".into(), tom_date: String::new() }
+        Rates { next: None, rows: vec![], title: "Курс НБУ".into(), tom_date: String::new(), series: vec![] }
     }
 }
 
@@ -38,9 +39,26 @@ impl Card for Rates {
     fn refresh(&mut self) {
         self.next = None;
     }
+    fn tip_series(&self) -> Vec<(String, Vec<f64>)> {
+        self.series.clone()
+    }
     fn tick(&mut self, env: &mut Env) {
         if self.next.map_or(true, |n| env.now >= n) {
             self.next = Some(env.now + chrono::Duration::minutes(env.cfg.i("ratesMinutes", 60).max(10)));
+            // ряд за 30 днів для міні-графіка в підказці: окремий запит на кожну валюту (valcode + start/end)
+            let ccs = env.cfg.strs("rates");
+            env.spawn("rates|series", move || {
+                let end = chrono::Local::now().date_naive();
+                let start = end - chrono::Duration::days(30);
+                let mut out = serde_json::Map::new();
+                for cc in ccs {
+                    let url = format!("https://bank.gov.ua/NBU_Exchange/exchange_site?start={}&end={}&valcode={}&sort=exchangedate&order=asc&json",  start.format("%Y%m%d"), end.format("%Y%m%d"), cc.to_lowercase());
+                    let Some(v) = crate::card::agent().get(&url).call().ok().and_then(|r| r.into_string().ok()).and_then(|s| serde_json::from_str::<Value>(&s).ok()) else { continue };
+                    let vals: Vec<f64> = v.as_array().map(|a| a.iter().filter_map(|x| jv_f(&x["rate"])).collect()).unwrap_or_default();
+                    out.insert(cc, serde_json::json!(vals));
+                }
+                Ok(Value::Object(out).to_string())
+            });
             env.spawn("rates|", || {
                 let a = crate::card::agent().get("https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?json").call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
                 let mut cur: Value = serde_json::from_str(&a).map_err(|e| e.to_string())?;
@@ -75,7 +93,27 @@ impl Card for Rates {
             });
         }
     }
-    fn data(&mut self, _sub: &str, res: Result<String, String>, env: &mut Env) {
+    fn data(&mut self, sub: &str, res: Result<String, String>, env: &mut Env) {
+        if sub == "series" {
+            let Some(o) = res.ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return };
+            self.series = env
+                .cfg
+                .strs("rates")
+                .into_iter()
+                .filter_map(|cc| {
+                    let (name, k) = match cc.as_str() {
+                        "XAU" => ("Au".to_string(), 1.0 / 31.1035),
+                        "XAG" => ("Ag".to_string(), 1.0 / 31.1035),
+                        "XPT" => ("Pt".to_string(), 1.0 / 31.1035),
+                        "XPD" => ("Pd".to_string(), 1.0 / 31.1035),
+                        _ => (cc.clone(), 1.0),
+                    };
+                    let v: Vec<f64> = o[&cc].as_array()?.iter().filter_map(|x| x.as_f64()).map(|x| x * k).collect();
+                    (v.len() >= 2).then_some((name, v))
+                })
+                .collect();
+            return;
+        }
         let Ok(t) = res else {
             self.next = Some(env.now + chrono::Duration::seconds(60));
             return;

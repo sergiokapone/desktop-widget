@@ -10,6 +10,7 @@ mod cfg;
 mod events;
 mod gfx;
 mod shell;
+mod tips;
 mod update;
 
 use card::*;
@@ -119,6 +120,7 @@ struct App {
     cdrag: Option<CDrag>,
     desk_up: bool,
     pinned: bool,
+    tip_xy: (f32, f32),                   // де був курсор, коли він зайшов на картку (логічні px) - для підказки
     card_hover: Option<(usize, Instant)>, // картка під курсором і з якого моменту (для значків дій)
     act_down: Option<(usize, i32)>,
     peek: Option<Peek>,                  // віджет тимчасово піднято кліком по іконці в треї
@@ -396,6 +398,68 @@ impl App {
         }
     }
 
+    /// Підказка до картки: з'являється, коли курсор постояв над карткою (tipDelayMs), не заважає значкам дій
+    fn draw_tip(&mut self, light: bool) {
+        let Some((idx, t0)) = self.card_hover else { return };
+        if !self.env.cfg.b("tooltips", true) || self.edit || self.bar_open || self.cdrag.is_some() || self.drag.is_some() {
+            return;
+        }
+        if self.hover.map_or(false, |(_, id)| id >= 9000) || self.undo.is_some() {
+            return;
+        }
+        let delay = self.env.cfg.i("tipDelayMs", 900) as f32;
+        let a = ((t0.elapsed().as_millis() as f32 - delay) / 150.0).clamp(0.0, 1.0);
+        if a <= 0.0 {
+            return;
+        }
+        let key = self.cards[idx].key();
+        let Some(txt) = tips::for_card(&key, &self.env) else { return };
+        let lw = self.wpx as f32 / self.cv.s;
+        let lh = self.hpx as f32 / self.cv.s;
+        self.cv.ox = 0.0;
+        self.cv.oy = 0.0;
+        self.cv.card = usize::MAX;
+        self.cv.light = false;
+        let tt = T::new(10.0).wrap().c(if light { "#1B2733" } else { "#DDE7F0" });
+        let maxw = (lw - 12.0).clamp(80.0, 230.0);
+        let (mw, mh) = self.cv.measure(&tt, &txt, maxw - 16.0);
+        let series = self.cards[idx].tip_series();
+        let (srow, slab) = (20.0f32, 34.0f32);
+        let sh = if series.is_empty() { 0.0 } else { series.len() as f32 * srow + 8.0 };
+        let (bw, bh) = ((mw + 16.0).max(if series.is_empty() { 0.0 } else { 190.0f32.min(maxw) }), mh + 12.0 + sh);
+        let (mx, my) = self.tip_xy;
+        let x = (mx - bw / 2.0).clamp(3.0, (lw - bw - 3.0).max(3.0));
+        let y = if my + 18.0 + bh > lh - 3.0 { (my - bh - 8.0).max(3.0) } else { my + 18.0 };
+        let fade = |c: Col| -> Col {
+            let mut c = c;
+            c[3] = (c[3] as f32 * a).round() as u8;
+            c
+        };
+        self.cv.rect(x, y, bw, bh, 7.0, fade(hex(if light { "#F7FFFFFF" } else { "#F2101923" })));
+        self.cv.rect_line(x, y, bw, bh, 7.0, fade(hex(if light { "#38000000" } else { "#48FFFFFF" })), 1.0);
+        self.cv.text(&tt, &txt, x + 8.0, y + 6.0, bw - 16.0);
+        // міні-графіки: кожен ряд масштабується по своєму діапазону; колір - за підсумком періоду (вгору червоно, вниз зелено, як у картці курсу)
+        let lt = T::new(10.0).semi().c(if light { "#44576A" } else { "#9FB6CC" });
+        let pt = T::new(9.0).c(if light { "#44576A" } else { "#9FB6CC" }).right();
+        for (i, (name, v)) in series.iter().enumerate() {
+            let ry = y + 6.0 + mh + 8.0 + i as f32 * srow;
+            let (lo, hi) = v.iter().fold((f64::MAX, f64::MIN), |a, b| (a.0.min(*b), a.1.max(*b)));
+            let rng = (hi - lo).max(1e-9);
+            let (gx, gw, gh) = (x + 8.0 + slab, bw - 16.0 - slab - 38.0, srow - 6.0);
+            let pts: Vec<(f32, f32)> = v.iter().enumerate().map(|(k, a)| (gx + gw * k as f32 / (v.len() - 1) as f32, ry + 1.0 + gh * (1.0 - ((a - lo) / rng) as f32))).collect();
+            let up = v.last() >= v.first();
+            let col = fade(hex(if up { "#E8695A" } else { "#3FAE6E" }));
+            self.cv.text(&lt, name, x + 8.0, ry + (srow - 4.0 - self.cv.line_h(&lt)) / 2.0, slab);
+            self.cv.polyline(&pts, col, 1.4);
+            if let Some(p) = pts.last() {
+                self.cv.circle(p.0, p.1, 2.0, col);
+            }
+            let ch = (v[v.len() - 1] / v[0] - 1.0) * 100.0;
+            self.cv.text(&pt, &format!("{}{}%", if ch >= 0.0 { "+" } else { "" }, num(ch, 1, false)), x + bw - 8.0 - 36.0, ry + (srow - 4.0 - self.cv.line_h(&pt)) / 2.0, 36.0);
+        }
+        self.cv.card = 0;
+    }
+
     /// Значки дій у куті картки під курсором: з'являються із затримкою, плавно; нічого не зсувають
     fn draw_actions(&mut self, light: bool) {
         let Some((idx, t0)) = self.card_hover else { return };
@@ -544,20 +608,26 @@ impl App {
         self.cv.hover = self.hover;
         let part = self.part.take().filter(|&pi| self.can_partial(pi, &placed, wpx, hpx, s));
         let mut dirty_rect: Option<(i32, i32, i32, i32)> = None;
+        let mut redraw: Vec<usize> = Vec::new();
         if let Some(pi) = part {
-            // частковий кадр: очищаємо лише прямокутник картки (разом з її тінню) і малюємо тільки її
+            // частковий кадр: очищаємо прямокутник картки разом з її тінню й перемальовуємо її та сусідів, чия тінь чи край
+            // потрапили в цей прямокутник; усе малювання обрізається цим прямокутником, тож нічого поза ним не накопичується
             if let Some(p) = placed.iter().find(|p| p.idx == pi) {
-                let x0 = (((p.x - 1.0) * s).floor().max(0.0)) as i32;
-                let y0 = ((p.y * s).floor().max(0.0)) as i32;
-                let x1 = (((p.x + p.w + 1.0) * s).ceil().min(wpx as f32)) as i32;
-                let y1 = (((p.y + p.h + 3.0) * s).ceil().min(hpx as f32)) as i32;
+                let m = 9.0f32; // запас під розсіювання тіні
+                let x0 = (((p.x - m) * s).floor().max(0.0)) as i32;
+                let y0 = (((p.y - m) * s).floor().max(0.0)) as i32;
+                let x1 = (((p.x + p.w + m) * s).ceil().min(wpx as f32)) as i32;
+                let y1 = (((p.y + p.h + m + 2.0) * s).ceil().min(hpx as f32)) as i32;
                 let stride = wpx as usize * 4;
                 let data = self.cv.pm.data_mut();
                 for row in y0..y1 {
                     let o = row as usize * stride;
                     data[o + x0 as usize * 4..o + x1 as usize * 4].fill(0);
                 }
-                self.cv.hits.retain(|h| h.card != pi);
+                let (rx0, ry0, rx1, ry1) = (x0 as f32 / s, y0 as f32 / s, x1 as f32 / s, y1 as f32 / s);
+                redraw = placed.iter().filter(|q| q.x < rx1 && q.x + q.w > rx0 && q.y < ry1 && q.y + q.h > ry0).map(|q| q.idx).collect();
+                self.cv.hits.retain(|h| !redraw.contains(&h.card));
+                self.cv.set_clip(rx0, ry0, rx1 - rx0, ry1 - ry0, 0.0);
                 dirty_rect = Some((x0, y0, x1, y1));
             }
         } else {
@@ -579,7 +649,7 @@ impl App {
             self.cv.text(&gt, "Нова колонка: перетягніть картку сюди", 12.0, (hl - th) / 2.0, gw - 24.0);
         }
         for p in &placed {
-            if part.is_some() && part != Some(p.idx) {
+            if part.is_some() && !redraw.contains(&p.idx) {
                 continue;
             }
             let warn = self.cards[p.idx].warn();
@@ -604,7 +674,16 @@ impl App {
                 self.cv.ox = 0.0;
                 self.cv.oy = 0.0;
                 // глибина: м'яка тінь знизу, скло і тонкий світлий відблиск по верхній грані
-                self.cv.rect(p.x, p.y + 2.0, p.w, p.h, 11.0, hex(if light { "#1A000000" } else { "#26000000" }));
+                // cardShadow: "off" | "light" (типово) | "normal" - м'яка тінь із шарів зі зростаючим розсіюванням
+                let (n, a): (i32, u8) = match self.env.cfg.s("cardShadow", "light").to_lowercase().as_str() {
+                    "off" | "false" | "none" => (0, 0),
+                    "normal" | "strong" => (7, if light { 9 } else { 14 }),
+                    _ => (6, if light { 5 } else { 8 }),
+                };
+                for k in (0..n).rev() {
+                    let e = k as f32 * 0.9;
+                    self.cv.rect(p.x - e, p.y + 1.5 - e * 0.4, p.w + 2.0 * e, p.h + 2.0 * e, 10.0 + e, [0, 0, 0, a]);
+                }
                 self.cv.rect(p.x, p.y, p.w, p.h, 10.0, bg);
                 self.cv.rect(p.x + 8.0, p.y + 1.0, p.w - 16.0, 1.0, 0.5, hex(if light { "#99FFFFFF" } else { "#1EFFFFFF" }));
                 self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex(if light { "#30000000" } else { "#30FFFFFF" }), p.ch.border.max(1.0));
@@ -676,6 +755,7 @@ impl App {
                 }
             }
         }
+        self.cv.clear_clip();
         if part.is_none() && self.peek.is_some() {
             // тонка рамка: віджет піднято тимчасово
             self.cv.ox = 0.0;
@@ -686,6 +766,7 @@ impl App {
         }
         if part.is_none() {
             self.draw_actions(light);
+            self.draw_tip(light);
             self.draw_undo(light);
         }
         // панель кнопок: у спокої лише тонка «ручка» по верхньому краю; розкривається, коли курсор біля верхнього краю справа
@@ -1003,7 +1084,7 @@ impl App {
             Some(serde_json::Value::String(s)) if s == "removable" || s == "off" => s.clone(),
             _ => "all".to_string(),
         };
-        shell::MenuState { theme: self.env.cfg.s("theme", "auto").to_lowercase(), hover_bar: self.env.cfg.b("hoverBar", true), card_actions: self.env.cfg.b("cardActions", true), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led, update: self.upd.as_ref().map(|u| u.0.clone()), far_empty: !self.order.iter().any(|(_, c)| *c as usize >= NCOL - 1) }
+        shell::MenuState { theme: self.env.cfg.s("theme", "auto").to_lowercase(), hover_bar: self.env.cfg.b("hoverBar", true), card_actions: self.env.cfg.b("cardActions", true), tips: self.env.cfg.b("tooltips", true), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led, update: self.upd.as_ref().map(|u| u.0.clone()), far_empty: !self.order.iter().any(|(_, c)| *c as usize >= NCOL - 1) }
     }
 
     /// true - віджет закривається
@@ -1054,6 +1135,7 @@ impl App {
             }
             ID_AUTOSTART => set_autostart(!autostart_on()),
             ID_OPENCFG => open_path(&self.env.cfg.path),
+            ID_HELP => open_path(std::path::Path::new(HELP_URL)),
             i if (shell::ID_THEME..shell::ID_THEME + 3).contains(&i) => {
                 self.env.cfg.v["theme"] = serde_json::json!(["auto", "dark", "light"][i - shell::ID_THEME]);
                 self.save();
@@ -1061,6 +1143,12 @@ impl App {
             ID_ACTIONS => {
                 let v = !self.env.cfg.b("cardActions", true);
                 self.env.cfg.v["cardActions"] = serde_json::json!(v);
+                self.card_hover = None;
+                self.save();
+            }
+            ID_TIPS => {
+                let v = !self.env.cfg.b("tooltips", true);
+                self.env.cfg.v["tooltips"] = serde_json::json!(v);
                 self.card_hover = None;
                 self.save();
             }
@@ -1425,6 +1513,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     ms >= d && ms < d + 220
                 }) {
                     app.render(); // fade-in значка дії
+                } else if app.card_hover.map_or(false, |(_, t)| {
+                    let ms = t.elapsed().as_millis() as i64;
+                    let d = app.env.cfg.i("tipDelayMs", 900);
+                    app.env.cfg.b("tooltips", true) && ms >= d && ms < d + 220
+                }) {
+                    app.render(); // поява підказки
                 }
                 Some(LRESULT(0))
             }
@@ -1460,6 +1554,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let ch_changed = ch != app.card_hover.map(|c| c.0);
                 if ch_changed {
                     app.card_hover = ch.map(|i| (i, Instant::now()));
+                    app.tip_xy = (mx, my);
                 }
                 if h != app.hover || !app.inside || open != app.bar_open || (ch_changed && app.env.cfg.b("cardActions", true)) {
                     app.hover = h;
@@ -1746,6 +1841,7 @@ fn main() {
             upd_next: None,
             edit: false,
             edit_until: Instant::now(),
+            tip_xy: (0.0, 0.0),
             card_hover: None,
             act_down: None,
             undo: None,

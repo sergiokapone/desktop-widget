@@ -90,6 +90,20 @@ pub const OK: &str = "#47C97A";
 pub const WARN: &str = "#FFB547";
 pub const BAD: &str = "#FF5A4D";
 
+/// Рівень стану за порогами: 0 норма, 1 увага (≥ warn), 2 тривога (≥ bad)
+pub fn level(v: f64, warn: f64, bad: f64) -> u8 {
+    if v >= bad { 2 } else if v >= warn { 1 } else { 0 }
+}
+
+/// Колір рівня з єдиної палітри; None - звичайний колір картки
+pub fn lcol(l: u8) -> Option<&'static str> {
+    match l {
+        2 => Some(BAD),
+        1 => Some(WARN),
+        _ => None,
+    }
+}
+
 pub struct Chrome {
     pub pad: [f32; 4], // ліво, верх, право, низ
     pub bg: Option<Col>,
@@ -133,6 +147,10 @@ pub trait Card {
     }
     /// Вміст у локальних координатах (0,0 - ліво-верх області вмісту), w - ширина; повертає висоту
     fn content(&mut self, cv: &mut Cv, w: f32, env: &Env) -> f32;
+    /// Ряди для міні-графіків у підказці: (підпис, значення від старих до нових)
+    fn tip_series(&self) -> Vec<(String, Vec<f64>)> {
+        vec![]
+    }
     fn tick(&mut self, _env: &mut Env) {}
     /// «Оновити все»: наступне опитування - негайно
     fn refresh(&mut self) {}

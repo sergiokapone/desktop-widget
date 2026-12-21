@@ -376,6 +376,7 @@ pub struct MenuState {
     pub theme: String,
     pub hover_bar: bool,
     pub card_actions: bool,
+    pub tips: bool,
     pub only_shows: bool,           // повторне меню лише зі списком віджетів (щоб відмітити кілька підряд)
     pub pos: Option<(i32, i32)>,
     pub mons: Vec<(String, bool)>, // підписи моніторів (основний першим) і чи вибраний
@@ -407,6 +408,9 @@ pub const ID_UPDATE_NOW: usize = 12;
 pub const ID_UPDATE_SKIP: usize = 13;
 pub const ID_HOVERBAR: usize = 9;
 pub const ID_ACTIONS: usize = 11;
+pub const ID_TIPS: usize = 14;
+pub const ID_HELP: usize = 15;
+pub const HELP_URL: &str = "https://github.com/sergiokapone/desktop-widget/blob/main/HELP.md";
 pub const ID_MON: usize = 400; // 400 дублювати, 401.. монітори
 pub const ID_MODE: usize = 300; // 300 вертикальний, 301 горизонтальний
 pub const ID_LED: usize = 210; // 210 all, 211 removable, 212 off
@@ -605,6 +609,7 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         sub(m, th, "Тема");
         add(m, ID_HOVERBAR, "Панель кнопок при наведенні", st.hover_bar);
         add(m, ID_ACTIONS, "Значки дій на картках", st.card_actions);
+        add(m, ID_TIPS, "Підказки на картках", st.tips);
         if st.mons.len() > 1 {
             let mo = CreatePopupMenu().unwrap();
             add(mo, ID_MON, "Дублювати", st.mirror);
@@ -631,6 +636,7 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         add(m, ID_AUTOSTART, "Автозапуск з Windows", autostart_on());
         sep(m);
         add(m, ID_OPENCFG, "Відкрити config.json", false);
+        add(m, ID_HELP, "Довідка: усі налаштування (GitHub)", false);
         add(m, ID_RESTART, "Перезапустити", false);
         add(m, ID_UPDATE, &format!("Перевірити оновлення (v{})", crate::update::VERSION), false);
         sep(m);

@@ -642,7 +642,9 @@ impl Card for Phone {
         }
         // значок батареї 36x14
         let by = (top_h - 14.0) / 2.0;
-        cv.rect_line(1.0, by + 1.0, 34.0, 12.0, 2.0, hex("#A9B7C6"), 2.0);
+        // той самий значок, що в картці батареї ноутбука: світла обводка 1,5 і «носик» справа
+        cv.rect_line(0.75, by + 0.75, 33.0, 12.5, 2.5, hex("#E6EDF3"), 1.5);
+        cv.rect4(33.75, by + 4.5, 2.5, 5.0, [0.0, 1.5, 1.5, 0.0], hex("#E6EDF3"));
         if let Some((lv, chg, _)) = self.fill {
             let col = if chg {
                 "#47A8FF"
@@ -653,14 +655,16 @@ impl Card for Phone {
             } else {
                 "#47C97A"
             };
-            cv.rect(3.0, by + 3.0, (30.0 * lv as f32 / 100.0).max(1.0), 8.0, 1.5, hex(col));
+            // край заливки по цілих пікселях екрана, інакше дробовий піксель дає темну розмиту смужку
+            let fw = ((28.0 * lv as f32 / 100.0) * cv.s).round().max(1.0) / cv.s;
+            cv.rect(3.0, by + 3.0, fw, 8.0, 1.2, hex(col));
             if chg {
                 let pts: Vec<(f32, f32)> = [(7.0, 0.0), (0.0, 9.0), (4.5, 9.0), (3.0, 16.0), (11.0, 6.0), (6.5, 6.0), (9.0, 0.0)].iter().map(|(x, y)| (14.0 + x * 8.0 / 11.0, by + 1.5 + y * 11.0 / 16.0)).collect();
                 cv.poly_fill(&pts, hex("#FFFFFF"));
                 cv.poly_line_closed(&pts, hex("#1B2733"), 0.8);
             }
         } else {
-            cv.rect(3.0, by + 3.0, 1.0, 8.0, 1.5, hex("#47C97A"));
+            cv.rect(3.0, by + 3.0, 1.0, 8.0, 1.2, hex("#47C97A"));
         }
         let sy = (top_h - st_h) / 2.0;
         cv.text(&tp, &self.pct, 44.0, sy, w - 44.0);

@@ -13,11 +13,15 @@ pub struct Procs {
     at: Instant,
     rows: Vec<(String, f64)>,
     mem: Option<(String, f64)>,
+    hot: HashMap<String, Instant>, // процеси, що тримають ≥ procBad % ЦП, і з якого моменту безперервно
+    sustained: Option<(String, u64)>, // процес, що тримає це вже довше procSustainSec: (назва, секунд)
+    toasted: Option<String>,
+    thr: (f64, f64, u64),
 }
 
 impl Procs {
     pub fn new() -> Procs {
-        Procs { prev: HashMap::new(), at: Instant::now(), rows: vec![], mem: None }
+        Procs { prev: HashMap::new(), at: Instant::now(), rows: vec![], mem: None, hot: HashMap::new(), sustained: None, toasted: None, thr: (10.0, 25.0, 60) }
     }
     fn sample(&mut self) {
         let dt = self.at.elapsed().as_secs_f64();
@@ -64,6 +68,15 @@ impl Procs {
             let _ = CloseHandle(snap);
         }
         self.prev = seen;
+        // безперервне навантаження: ім'я лишається «гарячим», поки в кожному вимірі воно ≥ порога
+        let bad = self.thr.1;
+        self.hot.retain(|n, _| cpu_by.get(n).map_or(false, |v| *v >= bad));
+        for (n, v) in &cpu_by {
+            if *v >= bad {
+                self.hot.entry(n.clone()).or_insert_with(Instant::now);
+            }
+        }
+        self.sustained = self.hot.iter().map(|(n, t)| (n.clone(), t.elapsed().as_secs())).filter(|(_, s)| *s >= self.thr.2).max_by_key(|(_, s)| *s);
         let mut v: Vec<(String, f64)> = cpu_by.into_iter().collect();
         v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
         v.truncate(3);
@@ -79,9 +92,23 @@ impl Card for Procs {
     fn title(&self) -> Option<String> {
         Some("Найважчі процеси".into())
     }
+    fn warn(&self) -> u8 {
+        if self.sustained.is_some() { 2 } else { 0 }
+    }
     fn tick(&mut self, env: &mut Env) {
+        self.thr = (env.cfg.f("procWarn", 10.0), env.cfg.f("procBad", 25.0), env.cfg.i("procSustainSec", 60).max(10) as u64);
         if env.tick % 10 == 0 || self.prev.is_empty() {
             self.sample();
+            match &self.sustained {
+                Some((n, secs)) if self.toasted.as_deref() != Some(n.as_str()) => {
+                    let txt = format!("«{n}» тримає понад {}% ЦП уже {} с - схоже на майнер або зависання", num(self.thr.1, 0, true), secs);
+                    env.log(&format!("procs: {txt}"));
+                    env.toast.push(("Важкий процес".into(), txt));
+                    self.toasted = Some(n.clone());
+                }
+                None => self.toasted = None,
+                _ => {}
+            }
         }
     }
     fn vcenter(&self) -> bool {
@@ -99,8 +126,14 @@ impl Card for Procs {
         for i in 0..3 {
             let y = i as f32 * row_h + 1.0;
             if let Some((n, v)) = self.rows.get(i) {
-                cv.text(&nm.clone().trim(), n, 0.0, y, w - 40.0);
-                cv.text(&vl, &format!("{}%", num(*v, 1, true)), 0.0, y, w);
+                // за procBad (25%) усього ЦП - червоний, за procWarn (10%) - бурштиновий; довге тримання дає ще й рамку картки
+                let col = lcol(level(*v, self.thr.0, self.thr.1));
+                let (nt, vt) = match col {
+                    Some(c) => (nm.clone().c(c), vl.clone().c(c)),
+                    None => (nm.clone(), vl.clone()),
+                };
+                cv.text(&nt.trim(), n, 0.0, y, w - 40.0);
+                cv.text(&vt, &format!("{}%", num(*v, 1, true)), 0.0, y, w);
             }
         }
         if let Some((n, b)) = &self.mem {

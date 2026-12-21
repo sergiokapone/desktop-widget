@@ -47,7 +47,14 @@ impl DateCard {
     }
 }
 
-fn day_label(e: &Ev, today: NaiveDate) -> String {
+fn day_label(e: &Ev, today: NaiveDate, now: chrono::NaiveTime) -> String {
+    // подія сьогодні скоро: «за 25 хв» замість години
+    if let (true, Some(t)) = (e.date == today, e.time) {
+        let m = (t - now).num_minutes();
+        if (1..=90).contains(&m) {
+            return format!("за {m} хв");
+        }
+    }
     let dl = if e.date == today {
         String::new()
     } else if e.date == today + Duration::days(1) {
@@ -152,7 +159,7 @@ impl Card for DateCard {
         } else {
             let lbl = T::new(10.0).semi().c("#BFE0FF");
             for e in &shown {
-                let l = day_label(e, today);
+                let l = day_label(e, today, now.time());
                 let head = if l.is_empty() { "• ".to_string() } else { format!("{l} ") };
                 let hw = cv.width(&lbl, &head);
                 cv.text(&lbl, &head, ex, y, ew);

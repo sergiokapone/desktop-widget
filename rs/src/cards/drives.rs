@@ -373,7 +373,7 @@ impl Card for Drives {
             cv.rect(0.0, by, w, 6.0, 3.0, hex("#33FFFFFF"));
             let (a, b) = ((used as f32).max(0.01), (1.0 - used).max(0.01));
             let fwid = w * a / (a + b);
-            let col = if used >= 0.95 { "#FF5A4D" } else if used >= 0.85 { "#FFB547" } else { "#3FA7FF" };
+            let col = lcol(level(used as f64, 0.85, 0.95)).unwrap_or("#3FA7FF");
             cv.rect(0.0, by, fwid, 6.0, 3.0, hex(col));
             cv.ox = ox0;
         }
