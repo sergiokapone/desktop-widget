@@ -126,12 +126,9 @@ impl Card for Procs {
         for i in 0..3 {
             let y = i as f32 * row_h + 1.0;
             if let Some((n, v)) = self.rows.get(i) {
-                // за procBad (25%) усього ЦП - червоний, за procWarn (10%) - бурштиновий; довге тримання дає ще й рамку картки
-                let col = lcol(level(*v, self.thr.0, self.thr.1));
-                let (nt, vt) = match col {
-                    Some(c) => (nm.clone().c(c), vl.clone().c(c)),
-                    None => (nm.clone(), vl.clone()),
-                };
+                // мало (< procWarn) - зелений, від procWarn (10%) - бурштиновий, від procBad (25%) усього ЦП - червоний; довге тримання дає ще й рамку картки
+                let c = lcol(level(*v, self.thr.0, self.thr.1)).unwrap_or(OK);
+                let (nt, vt) = (nm.clone().c(c), vl.clone().c(c));
                 cv.text(&nt.trim(), n, 0.0, y, w - 40.0);
                 cv.text(&vt, &format!("{}%", num(*v, 1, true)), 0.0, y, w);
             }
