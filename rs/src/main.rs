@@ -118,6 +118,7 @@ struct App {
     edit_until: Instant,
     drag: Option<Drag>,
     cdrag: Option<CDrag>,
+    slider_drag: Option<(usize, i32, i32, f32, f32)>, // (картка, lo_id, hi_id, x0_px, x1_px)
     desk_up: bool,
     pinned: bool,
     tip_xy: (f32, f32),                   // де був курсор, коли він зайшов на картку (логічні px) - для підказки
@@ -606,18 +607,31 @@ impl App {
         self.ensure_surface(wpx, hpx);
         self.cv.s = s;
         self.cv.hover = self.hover;
+        let light = self.light();
+        // cardShadow: "off" | "light" (типово) | "normal" - м'яка тінь із шарів зі зростаючим розсіюванням
+        let (shadow_n, shadow_a): (i32, u8) = match self.env.cfg.s("cardShadow", "light").to_lowercase().as_str() {
+            "off" | "false" | "none" => (0, 0),
+            "normal" | "strong" => (7, if light { 9 } else { 14 }),
+            _ => (6, if light { 5 } else { 8 }),
+        };
+        let (ml, mt, mr, mb) = if shadow_n > 0 {
+            let emax = (shadow_n - 1) as f32 * 0.9;
+            (emax + 1.0, (0.4 * emax - 1.5).max(0.0) + 1.0, emax + 1.0, 1.5 + 1.6 * emax + 1.0)
+        } else {
+            (1.0, 1.0, 1.0, 1.0)
+        };
         let part = self.part.take().filter(|&pi| self.can_partial(pi, &placed, wpx, hpx, s));
         let mut dirty_rect: Option<(i32, i32, i32, i32)> = None;
         let mut redraw: Vec<usize> = Vec::new();
+        let mut redraw_content: Vec<usize> = Vec::new();
         if let Some(pi) = part {
             // частковий кадр: очищаємо прямокутник картки разом з її тінню й перемальовуємо її та сусідів, чия тінь чи край
-            // потрапили в цей прямокутник; усе малювання обрізається цим прямокутником, тож нічого поза ним не накопичується
+            // потрапили в цей прямокутник; усе малювання (вектори й текст) обрізається точно по пікселях цього прямокутника
             if let Some(p) = placed.iter().find(|p| p.idx == pi) {
-                let m = 9.0f32; // запас під розсіювання тіні
-                let x0 = (((p.x - m) * s).floor().max(0.0)) as i32;
-                let y0 = (((p.y - m) * s).floor().max(0.0)) as i32;
-                let x1 = (((p.x + p.w + m) * s).ceil().min(wpx as f32)) as i32;
-                let y1 = (((p.y + p.h + m + 2.0) * s).ceil().min(hpx as f32)) as i32;
+                let x0 = (((p.x - ml) * s).floor().max(0.0)) as i32;
+                let y0 = (((p.y - mt) * s).floor().max(0.0)) as i32;
+                let x1 = (((p.x + p.w + mr) * s).ceil().min(wpx as f32)) as i32;
+                let y1 = (((p.y + p.h + mb) * s).ceil().min(hpx as f32)) as i32;
                 let stride = wpx as usize * 4;
                 let data = self.cv.pm.data_mut();
                 for row in y0..y1 {
@@ -625,15 +639,29 @@ impl App {
                     data[o + x0 as usize * 4..o + x1 as usize * 4].fill(0);
                 }
                 let (rx0, ry0, rx1, ry1) = (x0 as f32 / s, y0 as f32 / s, x1 as f32 / s, y1 as f32 / s);
-                redraw = placed.iter().filter(|q| q.x < rx1 && q.x + q.w > rx0 && q.y < ry1 && q.y + q.h > ry0).map(|q| q.idx).collect();
-                self.cv.hits.retain(|h| !redraw.contains(&h.card));
-                self.cv.set_clip(rx0, ry0, rx1 - rx0, ry1 - ry0, 0.0);
+                redraw = placed
+                    .iter()
+                    .filter(|q| q.x - ml < rx1 && q.x + q.w + mr > rx0 && q.y - mt < ry1 && q.y + q.h + mb > ry0)
+                    .map(|q| q.idx)
+                    .collect();
+                redraw_content = placed
+                    .iter()
+                    .filter(|q| {
+                        q.idx == pi
+                            || (q.x + q.ch.border + q.ch.pad[0] < rx1
+                                && q.x + q.w - q.ch.border - q.ch.pad[2] > rx0
+                                && q.y + q.ch.border + q.ch.pad[1] < ry1
+                                && q.y + q.h - q.ch.border - q.ch.pad[3] > ry0)
+                    })
+                    .map(|q| q.idx)
+                    .collect();
+                self.cv.hits.retain(|h| !redraw_content.contains(&h.card));
+                self.cv.set_clip_px(x0, y0, x1, y1);
                 dirty_rect = Some((x0, y0, x1, y1));
             }
         } else {
             self.cv.clear();
         }
-        let light = self.light();
         if self.ghost {
             // порожня крайня ліва колонка: ціль для скидання картки
             let hot = matches!(self.cdrag.as_ref().and_then(|c| c.drop), Some((usize::MAX, _)));
@@ -674,15 +702,9 @@ impl App {
                 self.cv.ox = 0.0;
                 self.cv.oy = 0.0;
                 // глибина: м'яка тінь знизу, скло і тонкий світлий відблиск по верхній грані
-                // cardShadow: "off" | "light" (типово) | "normal" - м'яка тінь із шарів зі зростаючим розсіюванням
-                let (n, a): (i32, u8) = match self.env.cfg.s("cardShadow", "light").to_lowercase().as_str() {
-                    "off" | "false" | "none" => (0, 0),
-                    "normal" | "strong" => (7, if light { 9 } else { 14 }),
-                    _ => (6, if light { 5 } else { 8 }),
-                };
-                for k in (0..n).rev() {
+                for k in (0..shadow_n).rev() {
                     let e = k as f32 * 0.9;
-                    self.cv.rect(p.x - e, p.y + 1.5 - e * 0.4, p.w + 2.0 * e, p.h + 2.0 * e, 10.0 + e, [0, 0, 0, a]);
+                    self.cv.rect(p.x - e, p.y + 1.5 - e * 0.4, p.w + 2.0 * e, p.h + 2.0 * e, 10.0 + e, [0, 0, 0, shadow_a]);
                 }
                 self.cv.rect(p.x, p.y, p.w, p.h, 10.0, bg);
                 self.cv.rect(p.x + 8.0, p.y + 1.0, p.w - 16.0, 1.0, 0.5, hex(if light { "#99FFFFFF" } else { "#1EFFFFFF" }));
@@ -699,6 +721,9 @@ impl App {
                         self.cv.circle(p.x + p.w / 2.0 + k as f32 * 6.0, p.y + 5.0, 1.4, hex("#9AD0FF"));
                     }
                 }
+            }
+            if part.is_some() && !redraw_content.contains(&p.idx) {
+                continue;
             }
             let (cx, cy) = (p.x + p.ch.border + p.ch.pad[0], p.y + p.ch.border + p.ch.pad[1]);
             self.cv.light = light && self.cards[p.idx].themed();
@@ -822,6 +847,7 @@ impl App {
         let quiet = self.peek.is_none()
             && self.cdrag.is_none()
             && self.drag.is_none()
+            && self.slider_drag.is_none()
             && !self.edit
             && !self.ghost
             && self.undo.is_none()
@@ -1530,6 +1556,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 Some(LRESULT(0))
             }
+            WM_MOUSEMOVE if app.slider_drag.is_some() => {
+                if let Some((c, lo, hi, x0, x1)) = app.slider_drag {
+                    let x = (lp.0 & 0xFFFF) as i16 as f32;
+                    let t = ((x - x0) / (x1 - x0)).clamp(0.0, 1.0);
+                    let id = lo + (t * (hi - lo) as f32).round() as i32;
+                    app.cards[c].click(id, &mut app.env);
+                    app.render();
+                }
+                Some(LRESULT(0))
+            }
             WM_MOUSEMOVE if app.cdrag.is_some() => {
                 app.update_drop(lp);
                 app.render();
@@ -1614,6 +1650,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     app.act_down = Some((c, id)); // дію виконаємо при відпусканні на тому самому значку
                     let _ = SetCapture(hwnd);
                 } else if let Some((c, id)) = app.hit(lp) {
+                    if let Some((lo, hi)) = app.cards[c].slider_range(id) {
+                        let x0 = app.cv.hits.iter().filter(|h| h.card == c && h.id >= lo && h.id <= hi).map(|h| h.x0).fold(f32::MAX, f32::min);
+                        let x1 = app.cv.hits.iter().filter(|h| h.card == c && h.id >= lo && h.id <= hi).map(|h| h.x1).fold(f32::MIN, f32::max);
+                        if x1 > x0 {
+                            app.slider_drag = Some((c, lo, hi, x0, x1));
+                            let _ = SetCapture(hwnd);
+                        }
+                    }
                     app.cards[c].click(id, &mut app.env);
                     app.env.now = Local::now();
                     app.render();
@@ -1628,6 +1672,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_LBUTTONUP => {
                 let _ = ReleaseCapture();
+                if let Some((c, _, _, _, _)) = app.slider_drag.take() {
+                    app.cards[c].drag_end(&mut app.env);
+                    app.render();
+                    return Some(LRESULT(0));
+                }
                 if let Some(d) = app.act_down.take() {
                     if app.hit(lp) == Some(d) && d.1 == 9100 {
                         let key = app.cards[d.0].key();
@@ -1849,6 +1898,7 @@ fn main() {
             peek_ended: Instant::now() - std::time::Duration::from_secs(10),
             drag: None,
             cdrag: None,
+            slider_drag: None,
             flash: None,
             desk_up: false,
             pinned: false,

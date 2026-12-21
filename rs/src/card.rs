@@ -157,6 +157,12 @@ pub trait Card {
     fn data(&mut self, _sub: &str, _res: Result<String, String>, _env: &mut Env) {}
     fn data_bin(&mut self, _sub: &str, _bytes: Vec<u8>, _env: &mut Env) {}
     fn click(&mut self, _id: i32, _env: &mut Env) {}
+    /// якщо id належить повзунку, повертає діапазон (min_id, max_id) для плавного перетягування
+    fn slider_range(&self, _id: i32) -> Option<(i32, i32)> {
+        None
+    }
+    /// завершення перетягування повзунка
+    fn drag_end(&mut self, _env: &mut Env) {}
     fn wheel(&mut self, _delta: i32, _env: &mut Env) {}
     /// чи змінився стан із часу останнього малювання (щоб не перемальовувати даремно)
     fn dirty(&mut self) -> bool {

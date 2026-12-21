@@ -1,6 +1,6 @@
 [package]
 name = "desktop-widget"
-version = "0.4.9"
+version = "0.4.10"
 edition = "2021"
 
 [dependencies]
@@ -38,6 +38,7 @@ features = [
   "Win32_System_Ioctl",
   "Win32_Devices_DeviceAndDriverInstallation",
   "Win32_System_IO",
+  "Win32_System_Pipes",
   "Win32_Security",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
@@ -56,6 +57,7 @@ features = [
   "Win32_System_Ole",
   "Win32_UI_Accessibility",
   "Win32_UI_Shell_Common",
+  "Win32_UI_Shell_PropertiesSystem",
   "Foundation",
   "Foundation_Collections",
   "Media_Control",

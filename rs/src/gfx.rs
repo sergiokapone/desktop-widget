@@ -160,6 +160,7 @@ pub struct Cv {
     pub fonts: Fonts,
     cache: HashMap<GlyphKey, GlyphBmp>,
     mask: Option<sk::Mask>,
+    clip_px: Option<(i32, i32, i32, i32)>,
 }
 
 /// Колір для світлої теми: світлі нейтральні (текст, прозорі білі підкладки) -> темні; світлі насичені -> трохи темніші
@@ -241,11 +242,13 @@ impl Cv {
             fonts: Fonts::new(),
             cache: HashMap::new(),
             mask: None,
+            clip_px: None,
         }
     }
     pub fn resize(&mut self, w: u32, h: u32) {
         self.pm = sk::Pixmap::new(w.max(1), h.max(1)).unwrap();
         self.mask = None;
+        self.clip_px = None;
     }
     fn tf(&self) -> sk::Transform {
         sk::Transform::from_row(self.s, 0.0, 0.0, self.s, self.ox * self.s, self.oy * self.s)
@@ -263,9 +266,29 @@ impl Cv {
             m.fill_path(&p, sk::FillRule::Winding, true, self.tf());
         }
         self.mask = Some(m);
+        self.clip_px = None;
+    }
+    /// Обрізання по точному прямокутнику в пікселях (не залежить від ox/oy і діє також на текст)
+    pub fn set_clip_px(&mut self, x0: i32, y0: i32, x1: i32, y1: i32) {
+        if self.dry {
+            return;
+        }
+        let (w, h) = (self.pm.width() as i32, self.pm.height() as i32);
+        let (x0, y0) = (x0.clamp(0, w), y0.clamp(0, h));
+        let (x1, y1) = (x1.clamp(x0, w), y1.clamp(y0, h));
+        let mut m = sk::Mask::new(self.pm.width(), self.pm.height()).unwrap();
+        let stride = w as usize;
+        let md = m.data_mut();
+        for row in y0..y1 {
+            let o = row as usize * stride;
+            md[o + x0 as usize..o + x1 as usize].fill(255);
+        }
+        self.mask = Some(m);
+        self.clip_px = Some((x0, y0, x1, y1));
     }
     pub fn clear_clip(&mut self) {
         self.mask = None;
+        self.clip_px = None;
     }
     pub fn fill_path(&mut self, p: &sk::Path, c: Col) {
         let c = if self.light { theme_col(c) } else { c };
@@ -558,6 +581,7 @@ impl Cv {
         let mut pen = (self.ox + x) * s;
         let by = ((self.oy + base) * s).round() as i32;
         let (w, h) = (self.pm.width() as i32, self.pm.height() as i32);
+        let (cx0, cy0, cx1, cy1) = self.clip_px.unwrap_or((0, 0, w, h));
         let col = if self.light { theme_col(t.col) } else { t.col };
         // світлий текст на темному виглядає тонше за лінійного змішування: трохи підсилюємо покриття (як гамма в DirectWrite)
         let lum = (0.30 * col[0] as f32 + 0.59 * col[1] as f32 + 0.11 * col[2] as f32) / 255.0;
@@ -580,12 +604,12 @@ impl Cv {
                 let data = self.pm.data_mut();
                 for row in 0..gh {
                     let py = gy + row as i32;
-                    if py < 0 || py >= h {
+                    if py < cy0 || py >= cy1 {
                         continue;
                     }
                     for cx in 0..gw {
                         let px = gx + cx as i32;
-                        if px < 0 || px >= w {
+                        if px < cx0 || px >= cx1 {
                             continue;
                         }
                         let cov = lut[bm[row * gw + cx] as usize];
@@ -620,6 +644,11 @@ impl Cv {
             let mut m = sk::Mask::new(self.pm.width(), self.pm.height()).unwrap();
             if let Some(p) = rrect(x, y, w, h, round) {
                 m.fill_path(&p, sk::FillRule::Winding, true, self.tf());
+            }
+            if let Some(existing) = &self.mask {
+                for (a, b) in m.data_mut().iter_mut().zip(existing.data().iter()) {
+                    *a = ((*a as u16 * *b as u16) / 255) as u8;
+                }
             }
             self.pm.draw_pixmap(0, 0, img.as_ref(), &pp, t, Some(&m));
         } else {
