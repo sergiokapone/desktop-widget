@@ -2,7 +2,7 @@
 // Звук як в OBS: два незалежні джерела - мікрофон (WASAPI capture) і системний звук (WASAPI loopback: Meet, Zoom, браузер, навушники)
 // з індикаторами рівня, повзунками гучності й живим мікшуванням у реальному часі через іменований канал у ffmpeg.
 // Пауза = поточний відрізок зупиняється, після відновлення пишеться новий; при «Стоп» відрізки склеюються без перекодування.
-// Кілька моніторів = окремий файл і окремий процес ffmpeg для кожного.
+// Кнопки моніторів працюють як перемикач: завжди вибраний один активний екран.
 use crate::card::*;
 use crate::gfx::*;
 use std::collections::VecDeque;
@@ -584,7 +584,7 @@ pub struct Rec {
     last_check: u64,
     ini: Ini,
     mons: u32,
-    sel: Vec<bool>,
+    mon: usize,
     mic: bool,
     sys: bool,
     mic_vol: u32,
@@ -612,8 +612,6 @@ impl Rec {
         let ff = find_ffmpeg();
         let ini = read_cfg(&env.cfg);
         let mons = monitor_count();
-        let mut sel = vec![false; mons as usize];
-        sel[0] = true;
         let (mic, sys, mic_vol, sys_vol) = (ini.mic, ini.sys, ini.mic_vol, ini.sys_vol);
         let (want_mic, want_sys) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let (mic_lvl, sys_lvl) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
@@ -642,7 +640,7 @@ impl Rec {
             last_check: 0,
             ini,
             mons,
-            sel,
+            mon: 0,
             mic,
             sys,
             mic_vol,
@@ -715,7 +713,7 @@ impl Rec {
         let mut pipe_handles = Vec::new();
         let mut pipe_names = Vec::new();
         for m in 0..self.mons as usize {
-            if !self.sel[m] {
+            if m != self.mon {
                 continue;
             }
             let part = self.parts[m].len() + 1;
@@ -813,7 +811,7 @@ impl Rec {
         self.parts = vec![vec![]; self.mons as usize];
         self.finals.clear();
         for m in 0..self.mons as usize {
-            if self.sel[m] {
+            if m == self.mon {
                 let ext = if self.ini.mkv { "mkv" } else { "mp4" };
                 self.finals.push(Path::new(&self.ini.out_dir).join(format!("screen_{}_m{}.{}", self.stamp, m + 1, ext)));
             }
@@ -971,9 +969,8 @@ impl Card for Rec {
             self.last_check = env.tick.max(1);
             self.ff = find_ffmpeg();
             self.mons = monitor_count();
-            if self.sel.len() != self.mons as usize {
-                self.sel = vec![false; self.mons as usize];
-                self.sel[0] = true;
+            if self.mon >= self.mons as usize {
+                self.mon = 0;
             }
             self.probe();
         }
@@ -1090,11 +1087,8 @@ impl Card for Rec {
             305 if self.st == St::Idle => self.open_dir(),
             10..=19 if self.st == St::Idle => {
                 let i = (id - 10) as usize;
-                if i < self.sel.len() {
-                    self.sel[i] = !self.sel[i];
-                    if !self.sel.iter().any(|x| *x) {
-                        self.sel[i] = true;
-                    }
+                if i < self.mons as usize {
+                    self.mon = i;
                 }
             }
             _ => {}
@@ -1145,7 +1139,7 @@ impl Card for Rec {
         let dig = T::new(10.5).semi();
         let mut items: Vec<(&str, String, i32, bool, bool)> = vec![];
         for m in 0..self.mons.min(4) as i32 {
-            items.push(("\u{E7F4}", format!("{}", m + 1), 10 + m, self.sel.get(m as usize).copied().unwrap_or(false), idle));
+            items.push(("\u{E7F4}", format!("{}", m + 1), 10 + m, m as usize == self.mon, idle));
         }
         items.push(("\u{E720}", String::new(), 303, self.mic && can_a, can_a));
         items.push(("\u{E767}", String::new(), 306, self.sys && can_a, can_a));
