@@ -1341,20 +1341,32 @@ impl App {
         match (sub, res) {
             ("bg", Ok(r)) => self.set_update(&r),
             ("bg", Err(e)) => self.env.log(&format!("update bg: {e}")),
-            ("check", Ok(r)) if r == "none" => self.env.toast.push((t.into(), format!("Версія {} — найновіша", update::VERSION))),
+            ("check", Ok(r)) if !update::newer(&r) => {
+                self.say(&format!("У вас остання версія ({}).", update::VERSION), MB_OK | MB_ICONINFORMATION);
+            }
             ("check", Ok(r)) => {
                 let (ver, url) = r.split_once('|').unwrap_or((&r, ""));
-                self.env.toast.push((t.into(), format!("Знайдено {ver}, завантажую…")));
-                update::install(&self.env, url.to_string());
+                let q = format!("Доступна версія {ver} (у вас {}).\nЗавантажити й встановити? Віджет перезапуститься.", update::VERSION);
+                if self.say(&q, MB_YESNO | MB_ICONQUESTION).0 == 6 {
+                    self.env.toast.push((t.into(), format!("Завантажую {ver}…")));
+                    update::install(&self.env, url.to_string());
+                }
             }
             ("done", Ok(_)) => {
                 self.env.log("оновлено, перезапуск");
                 shell::restart();
                 unsafe { PostQuitMessage(0) };
             }
+            ("check", Err(e)) => {
+                self.say(&format!("Не вдалося перевірити оновлення:\n{e}"), MB_OK | MB_ICONWARNING);
+            }
             (_, Err(e)) => self.env.toast.push((t.into(), format!("Не вдалось: {e}"))),
             _ => {}
         }
+    }
+
+    fn say(&self, text: &str, flags: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+        unsafe { MessageBoxW(None, &windows::core::HSTRING::from(text), w!("Desktop Widget"), flags | MB_TOPMOST | MB_SETFOREGROUND) }
     }
 
     fn drain(&mut self) -> bool {

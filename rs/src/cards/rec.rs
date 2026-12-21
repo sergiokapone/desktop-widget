@@ -445,12 +445,21 @@ impl Rec {
         });
     }
 
-    fn open_last(&self) {
-        if let Some(f) = &self.last_file {
+    /// відкриває щойно записане відео у плеєрі за замовчуванням; значок зникає, таймер скидається
+    fn open_last(&mut self) {
+        if let Some(f) = self.last_file.take() {
             if f.is_file() {
-                let _ = Command::new("explorer.exe").arg(format!("/select,{}", f.display())).spawn();
+                let _ = Command::new("cmd").args(["/C", "start", ""]).arg(&f).creation_flags(NO_WINDOW).spawn();
             }
         }
+        self.acc = Duration::ZERO;
+        self.msg.clear();
+        self.msg_bad = false;
+    }
+
+    fn open_dir(&self) {
+        let _ = std::fs::create_dir_all(&self.ini.out_dir);
+        let _ = Command::new("explorer.exe").arg(&self.ini.out_dir).spawn();
     }
 }
 
@@ -522,6 +531,7 @@ impl Card for Rec {
             return;
         }
         self.st = St::Idle;
+        self.acc = Duration::ZERO; // після запису таймер знову 00:00
         match res {
             Ok(files) => {
                 self.last_file = files.lines().next().map(PathBuf::from);
@@ -549,7 +559,8 @@ impl Card for Rec {
             },
             302 if matches!(self.st, St::Rec | St::Paused) => self.stop(env),
             303 if self.st == St::Idle => self.mic = !self.mic,
-            304 => self.open_last(),
+            304 if self.st == St::Idle => self.open_last(),
+            305 if self.st == St::Idle => self.open_dir(),
             10..=19 if self.st == St::Idle => {
                 let i = (id - 10) as usize;
                 if i < self.sel.len() {
@@ -647,11 +658,7 @@ impl Card for Rec {
         let by = y_btn + 4.0;
         let mut gl: Vec<(&str, i32, &str)> = vec![];
         match self.st {
-            St::Idle => {
-                if self.last_file.as_ref().map_or(false, |f| f.is_file()) {
-                    gl.push(("\u{E838}", 304, "#D5DEE7"));
-                }
-            }
+            St::Idle => {}
             St::Rec => {
                 gl.push(("\u{E769}", 301, "#FFFFFF"));
                 gl.push(("\u{E71A}", 302, "#FFFFFF"));
@@ -672,6 +679,21 @@ impl Card for Rec {
             cv.rect(x, by, rec_w, btn_h, btn_h / 2.0, hex(if hov { "#FFE5564A" } else { "#FFCF3D33" }));
             cv.rect(x + rec_w / 2.0 - 5.0, by + btn_h / 2.0 - 5.0, 10.0, 10.0, 5.0, hex("#FFFFFFFF"));
             cv.hit(x, by, rec_w, btn_h, 300);
+            if env.cfg.b("cardActions", true) {
+                let it = T::new(15.0).mdl();
+                let side = |g: &str, id: i32, sx: f32, cv: &mut Cv| {
+                    let hov = cv.hov(id);
+                    cv.rect(sx, by, bwid, btn_h, btn_h / 2.0, hex(if hov { "#3AFFFFFF" } else { "#18FFFFFF" }));
+                    let t = it.clone().c("#D5DEE7");
+                    let th = cv.line_h(&t);
+                    cv.text(&t, g, sx + (bwid - cv.width(&t, g)) / 2.0, by + (btn_h - th) / 2.0, bwid);
+                    cv.hit(sx, by, bwid, btn_h, id);
+                };
+                side("\u{E8B7}", 305, x - 6.0 - bwid, cv);
+                if self.last_file.as_ref().map_or(false, |f| f.is_file()) {
+                    side("\u{E714}", 304, x + rec_w + 6.0, cv);
+                }
+            }
             x += rec_w + 6.0;
         }
         for (g, id, c) in gl.iter() {
