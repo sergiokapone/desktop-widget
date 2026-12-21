@@ -111,14 +111,19 @@ fn set_now(app: &str, title: &str) {
 
 /// ім'я exe програми за AUMID із системної медіапанелі
 fn exe_of(app: &str) -> String {
-    let a = app.rsplit('!').next().unwrap_or(app).to_lowercase();
+    let full = app.to_lowercase();
     for (k, v) in [("vivaldi", "vivaldi.exe"), ("chrome", "chrome.exe"), ("msedge", "msedge.exe"), ("edge", "msedge.exe"), ("firefox", "firefox.exe"), ("spotify", "spotify.exe"), ("aimp", "aimp.exe"), ("opera", "opera.exe"), ("brave", "brave.exe")] {
-        if a.contains(k) {
+        if full.contains(k) {
             return v.to_string();
         }
     }
-    let a = a.strip_suffix(".exe").unwrap_or(&a).rsplit('.').next().unwrap_or("").to_string();
+    let a = full.rsplit('!').next().unwrap_or(&full);
+    let a = a.strip_suffix(".exe").unwrap_or(a).rsplit('.').next().unwrap_or("").to_string();
     format!("{a}.exe")
+}
+
+fn is_browser_exe(exe: &str) -> bool {
+    matches!(exe, "vivaldi.exe" | "chrome.exe" | "msedge.exe" | "firefox.exe" | "opera.exe" | "brave.exe")
 }
 
 /// Виводить на передній план вікно програми, що грає: спершу те, у чиєму заголовку є назва треку (вкладка браузера), інакше будь-яке головне вікно
@@ -142,7 +147,7 @@ fn find_player() -> Option<(HWND, bool)> {
 struct Scan {
     best: Option<HWND>,
     any: Option<HWND>,
-    all: Vec<HWND>, // усі вікна програми, що грає (у браузері їх може бути кілька)
+    all: Vec<(HWND, String)>, // усі вікна програми, що грає (у браузері й PWA їх може бути кілька)
 }
 
 fn scan_player() -> Option<Scan> {
@@ -158,7 +163,10 @@ fn scan_player() -> Option<Scan> {
         title: String,
         best: Option<HWND>,
         any: Option<HWND>,
-        all: Vec<HWND>,
+        all: Vec<(HWND, String)>,
+        // запасний пошук серед вікон браузерів за назвою треку (для PWA з нестандартним AUMID, напр. MSIX)
+        fb_best: Option<HWND>,
+        fb_all: Vec<(HWND, String)>,
     }
     unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> windows::core::BOOL {
         let c = &mut *(lp.0 as *mut Ctx);
@@ -179,19 +187,28 @@ fn scan_player() -> Option<Scan> {
         let _ = CloseHandle(ph);
         if ok {
             let p = String::from_utf16_lossy(&path[..len as usize]).to_lowercase();
-            if p.rsplit('\\').next() == Some(c.exe.as_str()) {
+            let proc_exe = p.rsplit('\\').next().unwrap_or("");
+            let wtitle = String::from_utf16_lossy(&buf[..n]);
+            let has_title = !c.title.is_empty() && wtitle.to_lowercase().contains(&c.title);
+            if proc_exe == c.exe.as_str() {
                 c.any.get_or_insert(h);
-                c.all.push(h);
-                if !c.title.is_empty() && String::from_utf16_lossy(&buf[..n]).to_lowercase().contains(&c.title) && c.best.is_none() {
+                c.all.push((h, wtitle));
+                if has_title && c.best.is_none() {
                     c.best = Some(h);
                 }
+            } else if c.exe != "aimp.exe" && has_title && is_browser_exe(proc_exe) {
+                c.fb_best.get_or_insert(h);
+                c.fb_all.push((h, wtitle));
             }
         }
         windows::core::BOOL(1)
     }
-    let mut ctx = Ctx { exe, title, best: None, any: None, all: vec![] };
+    let mut ctx = Ctx { exe, title, best: None, any: None, all: vec![], fb_best: None, fb_all: vec![] };
     unsafe {
         let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
+    }
+    if ctx.all.is_empty() && !ctx.fb_all.is_empty() {
+        return Some(Scan { best: ctx.fb_best, any: ctx.fb_best, all: ctx.fb_all });
     }
     Some(Scan { best: ctx.best, any: ctx.any, all: ctx.all })
 }
@@ -219,26 +236,82 @@ fn tab_names(h: HWND) -> Vec<String> {
 
 fn is_yt_url(u: &str) -> bool {
     let host = u.split('/').nth(2).unwrap_or("").to_lowercase();
-    host == "youtu.be" || host == "youtube.com" || host.ends_with(".youtube.com")
+    if !(host == "youtu.be" || host == "youtube.com" || host.ends_with(".youtube.com")) {
+        return false;
+    }
+    let path = u.split('/').nth(3).unwrap_or("").to_lowercase();
+    !path.starts_with("live_chat")
 }
 
-/// Чи грає зараз YouTube: шукаємо вкладку, чия назва містить назву треку й слово YouTube (вкладка може бути фоновою).
-/// Повертає (назва відео, точна адреса якщо вкладка активна)
+/// Точна адреса YouTube із UIA Document-елемента вікна (працює і в PWA без адресного рядка, і в активній вкладці браузера)
+fn doc_yt_url(h: HWND, title_lc: &str, title_matched: bool) -> Option<String> {
+    use windows::core::Interface;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::*;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let root = ui.ElementFromHandle(h).ok()?;
+        let cond = ui.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_DocumentControlTypeId.0)).ok()?;
+        let all = root.FindAll(TreeScope_Descendants, &cond).ok()?;
+        let mut fallback = None;
+        for i in 0..all.Length().ok()? {
+            let Ok(el) = all.GetElement(i) else { continue };
+            let Ok(pat) = el.GetCurrentPattern(UIA_ValuePatternId) else { continue };
+            let Ok(vp) = pat.cast::<IUIAutomationValuePattern>() else { continue };
+            let Ok(v) = vp.CurrentValue() else { continue };
+            let v = v.to_string();
+            let v = v.trim();
+            if !v.starts_with("http") || !is_yt_url(v) {
+                continue;
+            }
+            let dn = el.CurrentName().map(|n| n.to_string().to_lowercase()).unwrap_or_default();
+            if !title_lc.is_empty() && dn.contains(title_lc) {
+                return Some(v.to_string());
+            }
+            if title_matched && fallback.is_none() && (v.contains("/watch") || v.contains("/shorts/") || v.contains("/live/") || v.contains("youtu.be/")) {
+                fallback = Some(v.to_string());
+            }
+        }
+        fallback
+    }
+}
+
+/// Чи грає зараз YouTube: перевіряємо вікно (активна вкладка або PWA без вкладок), UIA-документ і фонові вкладки браузера.
+/// Повертає (чиста назва відео, точна адреса якщо вдалось прочитати)
 fn yt_probe() -> Option<(String, Option<String>)> {
     let (app, title) = NOW.lock().map(|n| n.clone()).unwrap_or_default();
-    let tl = title.trim().to_lowercase();
+    let clean = title.trim().to_string();
+    let tl = clean.to_lowercase();
     if tl.is_empty() || exe_of(&app) == "aimp.exe" {
         return None;
     }
     let sc = scan_player()?;
-    for h in sc.all {
-        for name in tab_names(h) {
+    // 1. Активна вкладка або вікно PWA (у PWA немає панелі вкладок, але заголовок вікна й UIA Document містять відео)
+    for (h, wt) in &sc.all {
+        let wtl = wt.to_lowercase();
+        if wtl.contains(&tl) {
+            if let Some(url) = doc_yt_url(*h, &tl, true) {
+                return Some((clean, Some(url)));
+            }
+            if wtl.contains("youtube") {
+                let url = url_from_window(*h).filter(|u| is_yt_url(u));
+                return Some((clean, url));
+            }
+        }
+    }
+    // 2. PWA зі скороченим заголовком або фонові вкладки звичайного вікна браузера
+    for (h, _) in &sc.all {
+        if let Some(url) = doc_yt_url(*h, &tl, false) {
+            return Some((clean, Some(url)));
+        }
+        for name in tab_names(*h) {
             let nl = name.to_lowercase();
             if nl.contains(&tl) && nl.contains("youtube") {
-                let active = sc.best == Some(h);
-                let url = if active { url_from_window(h).filter(|u| is_yt_url(u)) } else { None };
-                let q = name.trim_end_matches(" - YouTube Music").trim_end_matches(" - YouTube").to_string();
-                return Some((q, url));
+                let active = sc.best == Some(*h);
+                let url = if active { url_from_window(*h).filter(|u| is_yt_url(u)) } else { None };
+                return Some((clean, url));
             }
         }
     }
@@ -874,7 +947,7 @@ impl Media {
         let pl = self.eff(o.playing);
         self.playing = pl;
         // у браузерах прапорці SMTC ненадійні (на сторінці кнопки активні, а тут «недоступно») - там не тьмянимо
-        let browser = matches!(exe_of(&o.app).as_str(), "vivaldi.exe" | "chrome.exe" | "msedge.exe" | "firefox.exe" | "opera.exe" | "brave.exe");
+        let browser = is_browser_exe(&exe_of(&o.app));
         self.prev_on = o.prev || browser;
         self.next_on = o.next || browser;
         self.head = if pl { "Зараз грає" } else { "На паузі" }.into();
