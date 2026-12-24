@@ -23,9 +23,25 @@ struct View {
     ang: f32,
 }
 
+/// Стан із Telegram-каналу
+#[derive(Clone)]
+struct Real {
+    state: String, // on/off/mb
+    since: String, // з котрої години
+    at: Option<DateTime<Local>>, // коли надійшло повідомлення
+}
+
+impl Real {
+    /// Канал пише лише про зміни, тож тиша - це нормально, але не вічно: «немає» довше доби або «є» довше тижня
+    /// означає, що канал замовк. Тоді знову діє графік
+    fn fresh(&self, now: DateTime<Local>) -> bool {
+        self.at.map_or(true, |t| now - t < if self.state == "on" { Duration::days(7) } else { Duration::hours(24) })
+    }
+}
+
 pub struct Light {
     data: Option<Value>,
-    real: Option<(String, String)>, // стан on/off/mb, з котрої години
+    real: Option<Real>,
     next_data: Option<DateTime<Local>>,
     next_ch: Option<DateTime<Local>>,
     view: View,
@@ -76,8 +92,12 @@ fn html_decode(s: &str) -> String {
     out.replace("&amp;", "&")
 }
 
-fn read_channel(html: &str) -> Option<(String, String)> {
-    let re_msg = Regex::new(r#"(?s)<div class="tgme_widget_message_text[^>]*>(.*?)</div>"#).ok()?;
+fn when(s: &str) -> Option<DateTime<Local>> {
+    DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&Local))
+}
+
+fn read_channel(html: &str) -> Option<Real> {
+    let re_msg = Regex::new(r#"(?s)<div class="tgme_widget_message_text[^>]*>(.*?)</div>(?:(?!tgme_widget_message_text).)*?<time datetime="([^"]+)""#).ok()?;
     let re_tag = Regex::new(r"<[^>]+>").ok()?;
     let re_off = Regex::new(r"(?i)світло\s+(зникло|вимкнул(?:ось|ося|и)|відключил(?:ось|ося|и))|^\s*\u{1F534}").ok()?;
     let re_on = Regex::new(r"(?i)увімкнул(?:ось|ося|и)\s+світло|світло\s+(з.явилос[яь]|увімкнул(?:ось|ося|и)|повернул(?:ось|ося|и))|^\s*\u{1F7E2}").ok()?;
@@ -94,7 +114,7 @@ fn read_channel(html: &str) -> Option<(String, String)> {
             continue;
         };
         if let Ok(Some(t)) = re_tm.captures(&tx) {
-            last = Some((st.to_string(), t[1].to_string()));
+            last = Some(Real { state: st.into(), since: t[1].into(), at: when(&m[2]) });
         }
     }
     last
@@ -105,7 +125,7 @@ impl Light {
         let rd = |n: &str| std::fs::read_to_string(env.cache.join(n)).or_else(|_| std::fs::read_to_string(env.root.join(n))).ok().map(|t| t.trim_start_matches('\u{feff}').to_string());
         let data = rd("last-light.json").and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|j| j["fact"]["data"].clone());
         let real = if !env.cfg.s("lightChannel", "").is_empty() {
-            rd("last-light-real.json").and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|j| Some((j["state"].as_str()?.to_string(), j["since"].as_str()?.to_string())))
+            rd("last-light-real.json").and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|j| Some(Real { state: j["state"].as_str()?.into(), since: j["since"].as_str()?.into(), at: j["at"].as_str().and_then(when) }))
         } else {
             None
         };
@@ -171,7 +191,7 @@ impl Light {
             _ => region.clone(),
         };
         let who = format!("{} · {}", env.cfg.s("lightQueue", ""), rn);
-        let real = if !env.cfg.s("lightChannel", "").is_empty() { self.real.clone() } else { None };
+        let real = if !env.cfg.s("lightChannel", "").is_empty() { self.real.clone().filter(|r| r.fresh(now)) } else { None };
         let st_text = |s: &str| match s {
             "on" => "Світло є",
             "off" => "Світла немає",
@@ -185,11 +205,11 @@ impl Light {
             v.segs = ["na"; 48];
             v.idx = 0;
             v.warn = match &real {
-                Some((s, _)) if s == "off" => 2,
-                Some((s, _)) if s == "mb" => 1,
+                Some(r) if r.state == "off" => 2,
+                Some(r) if r.state == "mb" => 1,
                 _ => 0,
             };
-            if let Some((s, since)) = &real {
+            if let Some(Real { state: s, since, .. }) = &real {
                 v.state = st_text(s).into();
                 v.state_col = col_of(s);
                 v.big = format!("з {since}");
@@ -213,7 +233,7 @@ impl Light {
         let idx = ((now.hour() * 60 + now.minute()) / 30) as usize;
         v_idx = idx;
         let cur = today[idx];
-        let es: &str = real.as_ref().map(|r| r.0.as_str()).unwrap_or(cur);
+        let es: &str = real.as_ref().map(|r| r.state.as_str()).unwrap_or(cur);
         let (mut big, mut small, mut end_i): (String, String, Option<usize>) = (String::new(), String::new(), None);
         if es == "on" {
             for i in idx + 1..all.len() {
@@ -228,7 +248,7 @@ impl Light {
             }
         } else if es == "off" {
             if real.is_some() && cur == "on" {
-                big = format!("з {}", real.as_ref().unwrap().1);
+                big = format!("з {}", real.as_ref().unwrap().since);
                 small = "поза графіком".into();
             } else {
                 for i in idx + 1..all.len() {
@@ -349,9 +369,9 @@ impl Card for Light {
                 Err(e) => env.log(&format!("light parse: {e}")),
             },
             ("ch", Ok(t)) => {
-                if let Some((s, since)) = read_channel(&t) {
-                    let _ = std::fs::write(env.cache.join("last-light-real.json"), serde_json::json!({ "state": s, "since": since }).to_string());
-                    self.real = Some((s, since));
+                if let Some(r) = read_channel(&t) {
+                    let _ = std::fs::write(env.cache.join("last-light-real.json"), serde_json::json!({ "state": r.state, "since": r.since, "at": r.at.map(|t| t.to_rfc3339()) }).to_string());
+                    self.real = Some(r);
                     self.recalc(env);
                 }
             }
@@ -419,6 +439,17 @@ impl Card for Light {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn channel_state_expires() {
+        let msg = |t: &str, at: &str| format!(r#"<div class="tgme_widget_message_text js-message_text" dir="auto">{t}</div><div class="f"><time datetime="{at}" class="time">10:39</time></div>"#);
+        let r = super::read_channel(&(msg("🟢 10:39 Світло з'явилося", "2026-12-20T08:39:00+00:00") + &msg("🔴 15:42 Світло зникло", "2026-12-21T13:42:28+00:00") + &msg("Реклама", "2026-12-22T00:00:00+00:00"))).unwrap();
+        assert_eq!((r.state.as_str(), r.since.as_str()), ("off", "15:42"));
+        let h = |n| r.at.unwrap() + chrono::Duration::hours(n);
+        assert!(r.fresh(h(12)) && !r.fresh(h(25)));
+        let on = super::Real { state: "on".into(), ..r.clone() };
+        assert!(on.fresh(h(100)) && !on.fresh(h(200)));
+    }
+
     #[test]
     fn quiet_hours() {
         let h = |r: &str| (0..24).filter(|h| super::hour_ok(r, *h)).count();

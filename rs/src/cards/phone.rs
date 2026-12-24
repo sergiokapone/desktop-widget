@@ -51,6 +51,8 @@ struct Job {
     port: String,
     last_ip: String,
     mac: String,
+    scan: bool,    // чи можна цього разу перебирати порти
+    scanned: bool, // перебрали всі, adb не знайшли
 }
 
 fn test_port(h: &str, pt: u16, ms: u64) -> bool {
@@ -347,9 +349,13 @@ impl Job {
                         break 'byip;
                     }
                 }
+                if !self.scan {
+                    continue;
+                }
+                self.scanned = true;
                 let mut sp = 30000u32;
                 while sp < 65536 {
-                    let en = (sp + 1999).min(65535);
+                    let en = (sp + 399).min(65535);
                     let hs: Vec<_> = (sp..=en)
                         .map(|pt| {
                             let x = x.clone();
@@ -364,7 +370,7 @@ impl Job {
                             break 'byip;
                         }
                     }
-                    sp += 2000;
+                    sp += 400;
                 }
             }
         }
@@ -392,7 +398,7 @@ impl Job {
             }
             return format!("{o}\n@@SER:{s}");
         }
-        "NODEV".into()
+        if self.scanned { "NODEV|SCAN".into() } else { "NODEV".into() }
     }
 }
 
@@ -410,6 +416,8 @@ pub struct Phone {
     connected: bool,
     busy: bool,
     next: Option<DateTime<Local>>,
+    scan_next: Option<DateTime<Local>>, // коли знову можна перебирати порти
+    scan_fail: u32,
     model: String,
     pct: String,
     txt: String,
@@ -435,6 +443,8 @@ impl Phone {
             connected: false,
             busy: false,
             next: None,
+            scan_next: None,
+            scan_fail: 0,
             model: String::new(),
             pct: "--".into(),
             txt: "Телефон".into(),
@@ -489,6 +499,8 @@ impl Card for Phone {
     }
     fn refresh(&mut self) {
         self.next = None;
+        self.scan_next = None;
+        self.scan_fail = 0;
     }
     fn tick(&mut self, env: &mut Env) {
         if self.busy || !self.next.map_or(true, |n| env.now >= n) {
@@ -508,8 +520,9 @@ impl Card for Phone {
             }
         }
         let (cache, serial) = (self.cache.clone(), self.serial.clone());
+        let scan = self.scan_next.map_or(true, |n| env.now >= n);
         env.spawn(&format!("{}|", self.key), move || {
-            let mut j = Job { adb, ips, serial, hw, port, last_ip, mac };
+            let mut j = Job { adb, ips, serial, hw, port, last_ip, mac, scan, scanned: false };
             Ok(j.find(&cache))
         });
     }
@@ -527,12 +540,20 @@ impl Card for Phone {
             self.fill = None;
             self.warn = 0;
             self.connected = false;
+            if t.ends_with("|SCAN") {
+                // телефон у мережі, а налагодження вимкнене: перебір портів дорогий, тож далі дедалі рідше (30 хв, 1, 2, 4 год);
+                // звичайний пошук (mDNS, останній порт, 5555) триває кожні 5 хв і знайде телефон раніше
+                self.scan_next = Some(env.now + chrono::Duration::minutes(30 << self.scan_fail.min(3)));
+                self.scan_fail += 1;
+            }
             if !self.ip.is_empty() {
                 self.next = Some(env.now + chrono::Duration::minutes(5));
             }
             return;
         };
         self.connected = true;
+        self.scan_next = None;
+        self.scan_fail = 0;
         let cap = |re: &str| Regex::new(re).unwrap().captures(&t);
         self.active = cap(r"(?m)^@@SER:(.+)$").map(|c| c[1].trim().to_string()).unwrap_or_default();
         if self.name.is_empty() {

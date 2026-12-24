@@ -27,6 +27,15 @@ fn nid(hwnd: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, ..Default::default() }
 }
 
+/// Explorer перезапустився й забув усі значки трею: додати наш знову на найближчому такті
+pub static TRAY_LOST: AtomicBool = AtomicBool::new(false);
+
+/// Повідомлення «TaskbarCreated», яке Explorer розсилає після свого запуску
+pub fn taskbar_msg() -> u32 {
+    static M: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *M.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
+}
+
 pub fn tray_add(hwnd: HWND, root: &std::path::Path) {
     unsafe {
         // значок вшито в exe (ресурс 1); файл icon.ico поруч - лише запасний шлях

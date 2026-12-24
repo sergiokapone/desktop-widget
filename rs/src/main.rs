@@ -76,6 +76,7 @@ struct CDrag {
     drop: Option<(usize, bool)>, // картка-ціль, після неї?
 }
 
+#[derive(Clone, PartialEq)]
 struct Mon {
     wa: RECT,
     name: String,
@@ -95,6 +96,8 @@ struct App {
     wins: Vec<HWND>, // [0] - головне, далі дублікати
     mons: Vec<Mon>,
     main_mon: usize,
+    mons_new: Option<Vec<Mon>>, // монітори змінились: чекаємо, поки новий набір повториться двічі поспіль
+    dx: i32,
     anchor: (i32, i32), // позиція головного вікна (px)
     memdc: HDC,
     bmp: HBITMAP,
@@ -139,6 +142,48 @@ struct App {
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// Підключені зараз монітори
+fn monitors() -> Vec<Mon> {
+    let mut v: Vec<Mon> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(mon_cb), LPARAM(&mut v as *mut _ as isize));
+    }
+    // перевірка без зміни справжніх моніторів (лише debug-збірка): DW_TEST_MONS = файл із рядками «назва x0 y0 x1 y1»
+    #[cfg(debug_assertions)]
+    if let Some(t) = std::env::var_os("DW_TEST_MONS").and_then(|f| std::fs::read_to_string(f).ok()) {
+        v = t.lines().filter_map(|l| {
+            let p: Vec<&str> = l.split_whitespace().collect();
+            let n = |i: usize| p.get(i)?.parse::<i32>().ok();
+            Some(Mon { wa: RECT { left: n(1)?, top: n(2)?, right: n(3)?, bottom: n(4)? }, name: p[0].into(), primary: v.is_empty() })
+        }).collect();
+        if let Some(m) = v.first_mut() {
+            m.primary = true;
+        }
+    }
+    v
+}
+
+/// Монітор із config.json; якщо його зараз немає - основний
+fn pick_mon(mons: &[Mon], want: &str) -> usize {
+    mons.iter().position(|m| m.name == want).or_else(|| mons.iter().position(|m| m.primary)).unwrap_or(0)
+}
+
+/// Лівий верхній кут за config.json: left/top від робочої області монітора, інакше right/top
+fn start_anchor(cfg: &cfg::Cfg, wa: RECT, dpi: f32) -> (i32, i32) {
+    let cw_px = ((cfg.width() + 8.0) * 2.0 * dpi) as i32;
+    let top_px = (cfg.f("top", 8.0) as f32 * dpi) as i32;
+    let x = match cfg.get("left") {
+        Some(_) => wa.left + (cfg.f("left", 0.0) as f32 * dpi) as i32,
+        None => wa.right - cw_px - (cfg.f("right", 14.0) as f32 * dpi) as i32,
+    };
+    (x, (wa.top + top_px).max(wa.top))
+}
+
+unsafe fn make_win() -> Option<HWND> {
+    let hi = GetModuleHandleW(None).ok()?;
+    CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("DesktopWidgetRs"), w!("DesktopWidget"), WS_POPUP, 0, 0, 10, 10, None, None, Some(hi.into()), None).ok()
 }
 
 unsafe extern "system" fn mon_cb(hm: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> windows::core::BOOL {
@@ -1049,8 +1094,62 @@ impl App {
         }
     }
 
+    /// Монітор під'єднали, від'єднали, змінили роздільність чи панель задач: переставляємо віджет без перезапуску.
+    /// config.json не міняємо, тож коли потрібний монітор повернеться, віджет повернеться на нього сам
+    fn check_monitors(&mut self) {
+        let now = monitors();
+        if now.is_empty() || now == self.mons || self.drag.is_some() || self.cdrag.is_some() {
+            self.mons_new = None;
+            return;
+        }
+        if self.mons_new.as_ref() != Some(&now) {
+            self.mons_new = Some(now); // під час перемикання набір кілька разів міняється: чекаємо, поки усталиться
+            return;
+        }
+        self.mons_new = None;
+        if self.pinned {
+            // вікна вбудовано в робочий стіл, який Windows теж перебудовує: надійніше стартувати заново
+            if !self.cards.iter().any(|c| c.hold()) && shell::restart() {
+                self.env.log("монітори змінились, перезапуск");
+                self.bye = true;
+                unsafe { PostQuitMessage(0) };
+            }
+            return;
+        }
+        self.mons = now;
+        self.main_mon = pick_mon(&self.mons, &self.env.cfg.s("monitor", ""));
+        let need = if self.env.cfg.b("mirror", false) { self.mons.len() } else { 1 };
+        unsafe {
+            while self.wins.len() > need {
+                if let Some(h) = self.wins.pop() {
+                    let _ = DestroyWindow(h);
+                }
+            }
+            while self.wins.len() < need {
+                let Some(h) = make_win() else { break };
+                let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+                self.wins.push(h);
+            }
+        }
+        let wa = self.mons[self.main_mon].wa;
+        let (x, y) = start_anchor(&self.env.cfg, wa, self.dpi);
+        self.anchor = ((x - self.dx).max(wa.left), y);
+        self.wpx = 0; // розмір і місце вікон рахуються заново, як під час старту
+        self.env.log(&format!("монітори змінились: {} шт., віджет на {}", self.mons.len(), self.mons[self.main_mon].name));
+        self.render();
+        self.z(if self.top || self.desk_up || self.peek.is_some() { HWND_TOPMOST } else { HWND_BOTTOM });
+    }
+
     /// раз на секунду: порядок вікон (Win+D), зміна конфігу, режим редагування, сповіщення
     fn housekeeping(&mut self) {
+        if shell::TRAY_LOST.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            shell::tray_add(self.wins[0], &self.env.root);
+            self.env.log("Explorer перезапустився: значок у треї додано знову");
+        }
+        self.check_monitors();
+        if self.bye {
+            return;
+        }
         let sl = shell::system_light();
         if sl != self.sys_light {
             self.sys_light = sl;
@@ -1658,6 +1757,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     if msg == WM_MENUDRAG {
         return shell::on_menu_drag(wp, lp); // меню відкрите зсередини run_menu, тож APP тут уже позичений
     }
+    if msg == shell::taskbar_msg() && msg != 0 {
+        shell::TRAY_LOST.store(true, std::sync::atomic::Ordering::SeqCst); // значок поверне housekeeping
+    }
     let handled = APP.with(|cell| -> Option<LRESULT> {
         let mut g = cell.try_borrow_mut().ok()?;
         let app = g.as_mut()?;
@@ -1963,17 +2065,14 @@ fn main() {
         };
         RegisterClassExW(&wc);
 
-        let mut mons: Vec<Mon> = Vec::new();
-        let _ = EnumDisplayMonitors(None, None, Some(mon_cb), LPARAM(&mut mons as *mut _ as isize));
-        let want = cfg.s("monitor", "");
-        let main_mon = mons.iter().position(|m| m.name == want).or_else(|| mons.iter().position(|m| m.primary)).unwrap_or(0);
+        let mons = monitors();
+        let main_mon = pick_mon(&mons, &cfg.s("monitor", ""));
 
         let mut wins = Vec::new();
         let mirror = cfg.b("mirror", false);
         let n_wins = if mirror { mons.len() } else { 1 };
         for _ in 0..n_wins {
-            let hw = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("DesktopWidgetRs"), w!("DesktopWidget"), WS_POPUP, 0, 0, 10, 10, None, None, Some(hinst.into()), None).unwrap();
-            wins.push(hw);
+            wins.push(make_win().unwrap());
         }
         let screen = GetDC(None);
         let memdc = CreateCompatibleDC(Some(screen));
@@ -2001,15 +2100,9 @@ fn main() {
             }
         }
 
-        // позиція: left/top від робочої області монітора, інакше right/top
         let wa = mons[main_mon].wa;
-        let cw_px = ((env.cfg.width() + 8.0) * 2.0 * dpi) as i32;
-        let top_px = (env.cfg.f("top", 8.0) as f32 * dpi) as i32;
-        let x = match env.cfg.get("left") {
-            Some(_) => wa.left + (env.cfg.f("left", 0.0) as f32 * dpi) as i32,
-            None => wa.right - cw_px - (env.cfg.f("right", 14.0) as f32 * dpi) as i32,
-        } - dx;
-        let anchor = (x.max(wa.left), (wa.top + top_px).max(wa.top));
+        let (x, y) = start_anchor(&env.cfg, wa, dpi);
+        let anchor = ((x - dx).max(wa.left), y);
 
         let mut app = App {
             env,
@@ -2022,6 +2115,8 @@ fn main() {
             wins: wins.clone(),
             mons,
             main_mon,
+            mons_new: None,
+            dx,
             anchor,
             memdc,
             bmp: HBITMAP::default(),
@@ -2103,6 +2198,7 @@ fn main() {
             DispatchMessageW(&msg);
         }
         shell::tray_remove(wins[0]);
+        let wins = APP.with(|c| c.borrow().as_ref().map(|a| a.wins.clone())).unwrap_or(wins); // набір міг змінитись разом із моніторами
         for hw in &wins {
             let _ = ShowWindow(*hw, SW_HIDE);
         }
