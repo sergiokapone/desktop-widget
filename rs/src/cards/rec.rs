@@ -605,6 +605,7 @@ pub struct Rec {
     msg_bad: bool,
     last_file: Option<PathBuf>,
     stamp: String,
+    saved: Arc<AtomicBool>, // фонове склеювання останнього запису закінчено
 }
 
 impl Rec {
@@ -661,6 +662,7 @@ impl Rec {
             msg_bad: false,
             last_file: None,
             stamp: String::new(),
+            saved: Arc::new(AtomicBool::new(true)),
         };
         r.probe();
         r
@@ -878,7 +880,16 @@ impl Rec {
         self.st = St::Finishing;
         self.audio_active = false;
         let (ff, pending, parts, finals) = (self.ff.clone(), std::mem::take(&mut self.pending), self.parts.iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>(), self.finals.clone());
+        self.saved = Arc::new(AtomicBool::new(false));
+        let saved = self.saved.clone();
         env.spawn("rec|done", move || {
+            struct Done(Arc<AtomicBool>);
+            impl Drop for Done {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::SeqCst);
+                }
+            }
+            let _done = Done(saved);
             for h in pending {
                 let _ = h.join();
             }
@@ -944,6 +955,18 @@ impl Card for Rec {
             St::Rec => 2,
             St::Paused => 1,
             _ => 0,
+        }
+    }
+    fn busy(&self) -> bool {
+        self.st != St::Idle
+    }
+    fn shutdown(&mut self, env: &Env) {
+        if matches!(self.st, St::Rec | St::Paused) {
+            self.stop(env);
+        }
+        let t = Instant::now();
+        while !self.saved.load(Ordering::SeqCst) && t.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
     fn refresh(&mut self) {

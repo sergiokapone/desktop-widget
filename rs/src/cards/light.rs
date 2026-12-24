@@ -4,7 +4,11 @@ use crate::gfx::*;
 use chrono::{DateTime, Duration, Local, TimeZone, Timelike};
 use fancy_regex::Regex;
 use serde_json::Value;
+use std::time::Instant;
 use windows::Win32::System::Power::*;
+
+/// період пульсування перед відключенням, с
+const PULSE_SEC: f32 = 3.0;
 
 struct View {
     segs: [&'static str; 48],
@@ -25,6 +29,8 @@ pub struct Light {
     next_data: Option<DateTime<Local>>,
     next_ch: Option<DateTime<Local>>,
     view: View,
+    soon: Option<Instant>, // до відключення лишилось не більше lightBlinkMin хв: з якого моменту пульсуємо
+    drawn_at: Instant,
 }
 
 fn col_of(s: &str) -> &'static str {
@@ -97,6 +103,8 @@ impl Light {
             next_data: None,
             next_ch: None,
             view: View { segs: ["na"; 48], idx: 0, state: "Світло…".into(), state_col: "#F2F5F8", big: String::new(), big15: true, next: String::new(), info: String::new(), warn: 0, ang: 0.0 },
+            soon: None,
+            drawn_at: Instant::now(),
         };
         l.recalc(env);
         l
@@ -127,6 +135,7 @@ impl Light {
 
     fn recalc(&mut self, env: &Env) {
         let now = env.now;
+        let was_soon = self.soon.take();
         let d0 = Local.from_local_datetime(&now.date_naive().and_hms_opt(0, 0, 0).unwrap()).earliest().unwrap_or(now);
         let d1 = Local.from_local_datetime(&(now.date_naive() + Duration::days(1)).and_hms_opt(0, 0, 0).unwrap()).earliest().unwrap_or(d0 + Duration::days(1));
         let mins = now.hour() as f64 * 60.0 + now.minute() as f64 + now.second() as f64 / 60.0;
@@ -234,6 +243,10 @@ impl Light {
         if let Some(e) = end_i {
             let at = d0 + Duration::minutes(30 * e as i64);
             let m = (at - now).num_milliseconds() as f64 / 60000.0;
+            // світло ще є (або «можливе»), а наступний відрізок - відключення, до якого лишилось не більше lightBlinkMin хв (0 - вимкнено)
+            if es != "off" && all[e] == "off" && m > 0.0 && m <= env.cfg.f("lightBlinkMin", 5.0) {
+                self.soon = was_soon.or_else(|| Some(Instant::now()));
+            }
             let sp = fmt_span(m).unwrap_or_else(|| if m < 1.0 { "менше хвилини".into() } else { String::new() });
             big = format!("до {}", at.format("%H:%M"));
             small = if sp.is_empty() { String::new() } else { format!("ще {sp}") };
@@ -267,6 +280,13 @@ impl Card for Light {
     }
     fn warn(&self) -> u8 {
         self.view.warn
+    }
+    fn pulse(&self) -> Option<f32> {
+        self.soon.map(|t| 0.5 - 0.5 * (t.elapsed().as_secs_f32() / PULSE_SEC * std::f32::consts::TAU).cos())
+    }
+    /// під час пульсування ~10 кадрів на секунду, і перемальовується лише ця картка
+    fn dirty(&mut self) -> bool {
+        self.soon.is_some() && self.drawn_at.elapsed().as_millis() >= 90
     }
     fn refresh(&mut self) {
         self.next_data = None;
@@ -328,6 +348,7 @@ impl Card for Light {
         if cv.dry {
             return total;
         }
+        self.drawn_at = Instant::now();
         let ox = (w - 120.0) / 2.0;
         for i in 0..48 {
             let a1 = (i as f32 * 7.5 + 0.6).to_radians();

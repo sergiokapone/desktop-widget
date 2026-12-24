@@ -5,18 +5,42 @@ use std::path::{Path, PathBuf};
 pub struct Cfg {
     pub v: Value,
     pub path: PathBuf,
+    /// файл є, але це не JSON-об'єкт (помилка ручної правки): такий файл ніколи не перезаписуємо
+    pub broken: bool,
+}
+
+fn parse(b: &[u8]) -> Option<Value> {
+    serde_json::from_str::<Value>(String::from_utf8_lossy(b).trim_start_matches('\u{feff}')).ok().filter(|v| v.is_object())
 }
 
 impl Cfg {
     pub fn load(path: &Path) -> Cfg {
-        let v = std::fs::read(path)
-            .ok()
-            .and_then(|b| {
-                let s = String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').to_string();
-                serde_json::from_str::<Value>(&s).ok()
-            })
-            .unwrap_or(Value::Object(Default::default()));
-        Cfg { v, path: path.to_path_buf() }
+        let (v, broken) = match std::fs::read(path) {
+            Ok(b) => {
+                let v = parse(&b);
+                let bad = v.is_none();
+                (v, bad)
+            }
+            Err(e) => (None, e.kind() != std::io::ErrorKind::NotFound),
+        };
+        Cfg { v: v.unwrap_or(Value::Object(Default::default())), path: path.to_path_buf(), broken }
+    }
+    /// чи файл на диску зараз читається як правильний config.json
+    pub fn file_ok(&self) -> bool {
+        std::fs::read(&self.path).map_or(false, |b| parse(&b).is_some())
+    }
+    /// Запис через тимчасовий файл і перейменування: обірваний запис не лишить половини конфігу. Пошкоджений файл не чіпаємо
+    pub fn save(&self) -> Result<(), String> {
+        if self.broken {
+            return Err("у config.json помилка, зміни не збережено".into());
+        }
+        let s = serde_json::to_string_pretty(&self.v).map_err(|e| e.to_string())?;
+        let real = std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone()); // символічне посилання лишається посиланням
+        let tmp = real.with_extension("json.tmp");
+        std::fs::write(&tmp, &s).and_then(|_| std::fs::rename(&tmp, &real)).or_else(|_| {
+            let _ = std::fs::remove_file(&tmp);
+            std::fs::write(&real, &s)
+        }).map_err(|e| e.to_string())
     }
     pub fn get(&self, k: &str) -> Option<&Value> {
         self.v.get(k).filter(|x| !x.is_null())
@@ -104,4 +128,30 @@ pub fn find_config(arg: Option<String>) -> PathBuf {
         }
     }
     PathBuf::from("config.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broken_file_is_never_overwritten() {
+        let p = std::env::temp_dir().join(format!("dw-cfg-{}.json", std::process::id()));
+        let bad = "{ \"alertToken\": \"secret\", oops }";
+        std::fs::write(&p, bad).unwrap();
+        let mut c = Cfg::load(&p);
+        assert!(c.broken && !c.file_ok());
+        c.v["left"] = serde_json::json!(5);
+        assert!(c.save().is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), bad);
+        std::fs::write(&p, "\u{feff}{ \"a\": 1 }").unwrap();
+        assert!(c.file_ok());
+        let mut c = Cfg::load(&p);
+        c.v["left"] = serde_json::json!(5);
+        c.save().unwrap();
+        let c = Cfg::load(&p);
+        assert_eq!((c.i("a", 0), c.i("left", 0)), (1, 5));
+        std::fs::remove_file(&p).unwrap();
+        assert!(!Cfg::load(&p).broken);
+    }
 }

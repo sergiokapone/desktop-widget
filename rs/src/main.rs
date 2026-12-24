@@ -50,6 +50,7 @@ struct Placed {
 
 /// Кількість колонок вертикального режиму: 0 = права, 1 = ліва, 2 = крайня ліва (зліва направо: NCOL-1 .. 0)
 const NCOL: usize = 3;
+const CFG_BAD: &str = "Файл не читається (зайва чи пропущена кома, лапки, дужка?). Виправте його - віджет перезапуститься сам. До того зміни з меню не зберігаються.";
 /// імена колонок у placement (за номером)
 const COL_NAMES: [&str; NCOL] = ["right", "left", "far"];
 
@@ -713,7 +714,18 @@ impl App {
                     // стан картки видно й без рамки: легка заливка кольором стану
                     self.cv.rect(p.x, p.y, p.w, p.h, 10.0, hex(if warn >= 2 { "#16FF5A4D" } else { "#12FFB547" }));
                     self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex(if warn >= 2 { BAD } else { WARN }), 2.0);
-                } else if self.edit {
+                }
+                if let Some(k) = self.cards[p.idx].pulse().filter(|_| !self.edit) {
+                    // м'яке «дихання» бурштином: світло скоро вимкнуть
+                    let fade = |a: f32| -> Col {
+                        let mut c = hex(WARN);
+                        c[3] = (a * k.clamp(0.0, 1.0)).round() as u8;
+                        c
+                    };
+                    self.cv.rect(p.x, p.y, p.w, p.h, 10.0, fade(34.0));
+                    self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, fade(200.0), 2.0);
+                }
+                if warn == 0 && self.edit {
                     self.cv.rect(p.x, p.y, p.w, p.h, 10.0, hex("#1447A8FF"));
                     self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex("#47A8FF"), 1.5);
                     // «ручка»: три крапки зверху по центру, картку можна взяти
@@ -985,10 +997,18 @@ impl App {
         }
         if self.env.tick % 3 == 0 {
             let st = shell::cfg_stamp(&self.env);
-            if self.stamp.is_some() && st != self.stamp {
-                self.env.log("config змінено, перезапуск");
-                shell::restart();
-                unsafe { PostQuitMessage(0) };
+            // файлу на мить немає (редактор його підміняє) або йде запис екрана - перезапуск почекає
+            if self.stamp.is_some() && st.is_some() && st != self.stamp && !self.cards.iter().any(|c| c.busy()) {
+                if self.env.cfg.file_ok() {
+                    self.env.log("config змінено, перезапуск");
+                    shell::restart();
+                    unsafe { PostQuitMessage(0) };
+                } else {
+                    // помилка в JSON: працюємо зі старими налаштуваннями й не затираємо файл, поки його не виправлять
+                    self.stamp = st;
+                    self.env.cfg.broken = true;
+                    self.env.toast.push(("Помилка в config.json".into(), CFG_BAD.into()));
+                }
             }
         }
         if self.edit && Instant::now() > self.edit_until {
@@ -1521,7 +1541,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     app.do_tick();
                     app.render();
                 } else if {
-                    let dirt: Vec<usize> = (0..app.cards.len()).filter(|&i| app.cards[i].dirty()).collect();
+                    // приховані картки не малюються, тож їхній dirty() ніколи не скинувся б і віджет перемальовувався б кожні 50 мс
+                    let dirt: Vec<usize> = (0..app.cards.len()).filter(|&i| app.cards[i].dirty() && app.visible(i)).collect();
                     if dirt.len() == 1 {
                         app.part = Some(dirt[0]);
                     }
@@ -1911,6 +1932,9 @@ fn main() {
         }
         app.render();
         app.stamp = shell::cfg_stamp(&app.env);
+        if app.env.cfg.broken {
+            app.env.toast.push(("Помилка в config.json".into(), CFG_BAD.into()));
+        }
         update::cleanup();
         shell::tray_add(wins[0], &app.env.root);
         if app.env.cfg.b("pinToDesktop", false) && !app.top {
@@ -1935,5 +1959,16 @@ fn main() {
             DispatchMessageW(&msg);
         }
         shell::tray_remove(wins[0]);
+        for hw in &wins {
+            let _ = ShowWindow(*hw, SW_HIDE);
+        }
+        // запис екрана треба завершити, інакше прихований ffmpeg писав би далі без віджета
+        APP.with(|c| {
+            if let Some(app) = c.borrow_mut().as_mut() {
+                for i in 0..app.cards.len() {
+                    app.cards[i].shutdown(&app.env);
+                }
+            }
+        });
     }
 }

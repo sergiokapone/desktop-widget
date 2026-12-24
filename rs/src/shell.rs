@@ -69,8 +69,8 @@ pub fn balloon(hwnd: HWND, title: &str, text: &str) {
 
 /// Записує config.json у тому ж форматі (порядок ключів зберігається)
 pub fn save_cfg(env: &Env) {
-    if let Ok(s) = serde_json::to_string_pretty(&env.cfg.v) {
-        let _ = std::fs::write(&env.cfg.path, s);
+    if let Err(e) = env.cfg.save() {
+        env.log(&format!("config: {e}"));
     }
 }
 

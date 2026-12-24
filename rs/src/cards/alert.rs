@@ -11,11 +11,14 @@ pub struct Alert {
     next: Option<DateTime<Local>>,
     prev_lvl: Option<u8>,
     region: String,
+    ok_at: Option<DateTime<Local>>, // коли востаннє прийшли справжні дані
+    born: DateTime<Local>,
+    stale: bool, // даних немає довше за кілька опитувань: «тривоги немає» вже не можна стверджувати
 }
 
 impl Alert {
     pub fn new(env: &Env) -> Alert {
-        Alert { lvl: 0, state: "Тривога…".into(), since: String::new(), next: None, prev_lvl: None, region: env.cfg.s("alertRegion", "м. Київ").trim().to_string() }
+        Alert { lvl: 0, state: "Тривога…".into(), since: String::new(), next: None, prev_lvl: None, region: env.cfg.s("alertRegion", "м. Київ").trim().to_string(), ok_at: None, born: env.now, stale: false }
     }
 }
 
@@ -45,6 +48,8 @@ impl Card for Alert {
         self.next = None;
     }
     fn tick(&mut self, env: &mut Env) {
+        let limit = (env.cfg.i("alertSeconds", 60).max(15) * 3).max(180);
+        self.stale = (env.now - self.ok_at.unwrap_or(self.born)).num_seconds() > limit;
         if self.next.map_or(true, |n| env.now >= n) {
             self.next = Some(env.now + chrono::Duration::seconds(env.cfg.i("alertSeconds", 60).max(15)));
             let tok = env.cfg.s("alertToken", "");
@@ -65,6 +70,13 @@ impl Card for Alert {
             }
         };
         let Ok(j) = serde_json::from_str::<Value>(&t) else { return };
+        // відповідь без самого списку (помилка сервера) - це не «тривоги немає»
+        if !j.get(if env.cfg.s("alertToken", "").is_empty() { "states" } else { "alerts" }).map_or(false, |x| x.is_object() || x.is_array()) {
+            env.log("alert: у відповіді немає списку тривог");
+            return;
+        }
+        self.ok_at = Some(env.now);
+        self.stale = false;
         let reg = self.region.clone();
         let (mut lvl, mut label, mut sub) = (0u8, String::new(), String::new());
         let type_names = [("air_raid", "Повітряна тривога"), ("artillery_shelling", "Загроза артобстрілу"), ("urban_fights", "Вуличні бої"), ("chemical", "Хімічна загроза"), ("nuclear", "Радіаційна загроза")];
@@ -155,6 +167,7 @@ impl Card for Alert {
     }
     fn content(&mut self, cv: &mut Cv, w: f32, _env: &Env) -> f32 {
         let (size, col) = match self.lvl {
+            0 if self.stale => (14.0, "#8A97A6"),
             2 => (12.0, "#FF6A5C"),
             1 => (12.0, "#FFD34D"),
             _ if self.state == "Тривога…" || self.state == "Немає області" => (14.0, "#8A97A6"),
@@ -162,8 +175,15 @@ impl Card for Alert {
         };
         let t1 = T::new(size).semi().c(col).wrap();
         let t2 = T::new(9.5).op(0.8).wrap();
-        let h1 = cv.text(&t1, &self.state, 0.0, 0.0, w);
-        let h2 = cv.text(&t2, &self.since, 0.0, h1, w);
+        let (state, since) = if self.stale {
+            let at = self.ok_at.map_or("даних ще не було".to_string(), |t| format!("дані на {}", t.format("%H:%M")));
+            // остання відома тривога лишається на екрані, але з поміткою, що зв'язку немає
+            if self.lvl == 0 { ("Немає зв'язку".to_string(), at) } else { (self.state.clone(), format!("немає зв'язку, {at}")) }
+        } else {
+            (self.state.clone(), self.since.clone())
+        };
+        let h1 = cv.text(&t1, &state, 0.0, 0.0, w);
+        let h2 = cv.text(&t2, &since, 0.0, h1, w);
         h1 + h2
     }
 }
