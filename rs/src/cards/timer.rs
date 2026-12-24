@@ -93,6 +93,9 @@ impl Card for Timer {
             0
         }
     }
+    fn hold(&self) -> bool {
+        self.running() || self.rem > 0 || self.alarm.is_some()
+    }
     fn tick(&mut self, env: &mut Env) {
         if let Some(e) = self.end {
             if Instant::now() >= e {
@@ -100,7 +103,7 @@ impl Card for Timer {
                 self.rem = 0;
                 self.alarm = Some(Instant::now());
                 let (mode, voice, say) = (env.cfg.s("timerSound", "beep"), env.cfg.s("timerVoice", ""), env.cfg.s("timerSay", "Час вийшов"));
-                crate::alarm::play(&mode, &voice, &say, env.cfg.i("timerSeconds", 8).clamp(2, 30) as u32);
+                crate::alarm::play(&mode, &voice, &say, env.cfg.i("timerSeconds", 8).clamp(2, 30) as u32, &env.root.join("sounds\\timer.wav"));
                 env.log(&format!("timer done ({}m)", self.preset));
                 env.toast.push(("Таймер завершено".into(), format!("{} хв вийшли", self.preset)));
             }

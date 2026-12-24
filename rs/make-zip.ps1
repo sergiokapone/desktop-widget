@@ -1,5 +1,5 @@
 # Збирає zip Rust-версії для розповсюдження: ..\dist\DesktopWidget-rs-<дата>.zip (усередині папка DesktopWidget-rs).
-# desktop-widget.exe (значок і картинки меню всередині) + config.example.json + SETUP.md. config.json створюється при першому запуску.
+# desktop-widget.exe (значок і картинки меню всередині) + config.example.json + SETUP.md + sounds\*.wav. config.json створюється при першому запуску.
 # Без config.json, events.txt, кешів, логів і токенів.
 #   pwsh -File rs\make-zip.ps1          (додайте -NoBuild, щоб не перезбирати)
 param([switch]$NoBuild, [switch]$NoUpx)
@@ -40,6 +40,9 @@ try {
         if (-not (Test-Path $p)) { throw "Немає файлу: $f" }
         Copy-Item $p $pkg
     }
+    # записи голосу для таймера й світла; оновлювач копіює їх поруч із config.json, якщо там таких ще немає
+    $snd = New-Item -ItemType Directory (Join-Path $pkg 'sounds')
+    foreach ($f in 'light.wav', 'timer.wav') { Copy-Item (Join-Path $root "sounds\$f") $snd -ErrorAction Stop }
 
     # запобіжник: у пакеті не має бути ключів і особистих даних
     $bad = Get-ChildItem $pkg -Recurse -File -Include *.ps1, *.json, *.md, *.txt | Select-String -Pattern '"alertToken"\s*:\s*"[^"]+"|calendar\.google\.com/calendar/ical/[^/".\s][^"\s]*/basic\.ics' -List

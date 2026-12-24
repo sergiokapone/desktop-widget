@@ -11,6 +11,7 @@ mod events;
 mod gfx;
 mod shell;
 mod tips;
+mod layouts;
 mod update;
 
 use card::*;
@@ -115,6 +116,11 @@ struct App {
     stamp: Option<std::time::SystemTime>,
     upd: Option<(String, String)>, // знайдене оновлення: (версія, url zip)
     upd_next: Option<Instant>,
+    upd_job: Option<String>,            // версія, яка зараз завантажується
+    upd_ready: Option<(String, String)>, // завантажена й перевірена: (версія, шлях до нового exe)
+    upd_now: bool,                      // встановити, щойно завантажиться (попросив користувач), а не чекати спокою
+    bye: bool,                          // нову копію вже запущено, ця завершується: другої не запускати
+    upd_retry: Option<Instant>,         // після невдалого автооновлення: коли пробувати знову
     edit: bool,
     edit_until: Instant,
     drag: Option<Drag>,
@@ -926,18 +932,28 @@ impl App {
     }
 
     fn do_tick(&mut self) {
+        if self.bye {
+            return;
+        }
         self.env.now = Local::now();
         self.env.tick += 1;
         for c in self.cards.iter_mut() {
             c.tick(&mut self.env);
         }
         self.housekeeping();
-        self.update_poll();
+        if !self.bye {
+            self.update_poll();
+        }
     }
 
-    /// Тиха перевірка оновлень: за 15 с після старту й далі раз на добу (checkUpdates:false вимикає); без жодних вікон
+    /// Тиха перевірка оновлень: за 15 с після старту й далі раз на добу (checkUpdates:false вимикає); без жодних вікон.
+    /// З autoUpdate нова версія ще й сама завантажується і встановлюється, коли віджетом ніхто не користується
     fn update_poll(&mut self) {
-        if self.env.tick < 15 || !self.env.cfg.b("checkUpdates", true) || self.upd_next.map_or(false, |t| Instant::now() < t) {
+        let auto = self.env.cfg.b("autoUpdate", false);
+        if auto && self.env.tick >= 15 {
+            self.auto_update();
+        }
+        if self.env.tick < 15 || !(auto || self.env.cfg.b("checkUpdates", true)) || self.upd_next.map_or(false, |t| Instant::now() < t) {
             return;
         }
         match update::cached(&self.env) {
@@ -949,6 +965,64 @@ impl App {
                 self.upd_next = Some(Instant::now() + std::time::Duration::from_secs(86400));
                 update::check_bg(&self.env);
             }
+        }
+    }
+
+    fn auto_update(&mut self) {
+        let Some((v, u)) = self.upd.clone() else { return };
+        if self.upd_ready.as_ref().map_or(false, |r| r.0 == v) {
+            if self.quiet() {
+                self.apply_update();
+            }
+        } else if self.upd_job.is_none() && self.upd_retry.map_or(true, |t| Instant::now() >= t) {
+            self.env.log(&format!("автооновлення: завантажую {v}"));
+            self.upd_job = Some(v);
+            update::fetch(&self.env, u);
+        }
+    }
+
+    /// Перезапуск зараз нікому не завадить: курсор не на віджеті, нічого не тягнуть, не записують, таймер не йде
+    fn quiet(&self) -> bool {
+        !self.edit && self.drag.is_none() && self.cdrag.is_none() && self.slider_drag.is_none() && self.peek.is_none() && self.undo.is_none() && shell::top_menu().is_none() && !self.over_widget() && !self.cards.iter().any(|c| c.hold())
+    }
+
+    /// Користувач попросив оновитись: завантажити (якщо ще ні) і встановити відразу
+    fn update_now(&mut self, v: String, u: String) {
+        if self.upd_ready.as_ref().map_or(false, |r| r.0 == v) {
+            self.apply_update();
+            return;
+        }
+        self.env.toast.push(("Оновлення віджета".into(), format!("Завантажую {v}…")));
+        self.upd_now = true;
+        if self.upd_job.is_none() {
+            self.upd_job = Some(v);
+            update::fetch(&self.env, u);
+        }
+    }
+
+    fn apply_update(&mut self) {
+        if self.bye {
+            return;
+        }
+        let Some((v, p)) = self.upd_ready.take() else { return };
+        match update::apply(&self.env, std::path::Path::new(&p)) {
+            Ok(()) => {
+                self.env.log(&format!("оновлено до {v}, перезапуск"));
+                self.upd = None;
+                self.bye = true;
+                unsafe { PostQuitMessage(0) };
+            }
+            Err(e) => self.update_failed(e),
+        }
+    }
+
+    /// Ручне оновлення каже про помилку вголос, автоматичне - лише в журнал і пробує знову за 6 годин
+    fn update_failed(&mut self, e: String) {
+        self.upd_retry = Some(Instant::now() + std::time::Duration::from_secs(6 * 3600));
+        if std::mem::take(&mut self.upd_now) {
+            self.env.toast.push(("Оновлення віджета".into(), format!("Не вдалось: {e}")));
+        } else {
+            self.env.log(&format!("автооновлення не вдалось: {e}"));
         }
     }
 
@@ -1001,6 +1075,7 @@ impl App {
             if self.stamp.is_some() && st.is_some() && st != self.stamp && !self.cards.iter().any(|c| c.busy()) {
                 if self.env.cfg.file_ok() {
                     self.env.log("config змінено, перезапуск");
+                    self.bye = true;
                     shell::restart();
                     unsafe { PostQuitMessage(0) };
                 } else {
@@ -1130,7 +1205,7 @@ impl App {
             Some(serde_json::Value::String(s)) if s == "removable" || s == "off" => s.clone(),
             _ => "all".to_string(),
         };
-        shell::MenuState { theme: self.env.cfg.s("theme", "auto").to_lowercase(), hover_bar: self.env.cfg.b("hoverBar", true), card_actions: self.env.cfg.b("cardActions", true), tips: self.env.cfg.b("tooltips", true), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led, update: self.upd.as_ref().map(|u| u.0.clone()), far_empty: !self.order.iter().any(|(_, c)| *c as usize >= NCOL - 1) }
+        shell::MenuState { theme: self.env.cfg.s("theme", "auto").to_lowercase(), hover_bar: self.env.cfg.b("hoverBar", true), card_actions: self.env.cfg.b("cardActions", true), tips: self.env.cfg.b("tooltips", true), layouts: layouts::list(&self.env.cfg.v), light_sound: self.env.cfg.s("lightSound", "off").to_lowercase(), auto_update: self.env.cfg.b("autoUpdate", false), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led, update: self.upd.as_ref().map(|u| u.0.clone()), far_empty: !self.order.iter().any(|(_, c)| *c as usize >= NCOL - 1) }
     }
 
     /// true - віджет закривається
@@ -1213,12 +1288,62 @@ impl App {
             ID_UPDATE => update::check(&self.env),
             ID_UPDATE_NOW => {
                 if let Some((v, u)) = self.upd.clone() {
-                    self.env.toast.push(("Оновлення віджета".into(), format!("Завантажую {v}…")));
-                    update::install(&self.env, u);
+                    self.update_now(v, u);
                 }
+            }
+            // поки config.json пошкоджений, зберегти нічого не можна - кажемо про це, а не вдаємо, що вийшло
+            i if (i == ID_LAY_SAVE || (ID_LAY..ID_LAY_DEL + 50).contains(&i)) && self.env.cfg.broken => {
+                self.env.toast.push(("Помилка в config.json".into(), CFG_BAD.into()));
+            }
+            ID_LAY_SAVE => {
+                let l = layouts::list(&self.env.cfg.v);
+                let start = l.iter().find(|x| x.1).map(|x| x.0.clone()).unwrap_or_else(|| layouts::free_name(&self.env.cfg.v));
+                if let Some(name) = layouts::ask_name(&start) {
+                    let exists = l.iter().find(|x| x.0 == name);
+                    if exists.is_none() && l.len() >= layouts::MAX {
+                        self.say("Збережених розташувань забагато, спершу видаліть якесь.", MB_OK | MB_ICONINFORMATION);
+                    } else if exists.map_or(true, |x| x.1) || self.say(&format!("«{name}» уже є. Замінити поточним розташуванням?"), MB_YESNO | MB_ICONQUESTION).0 == 6 {
+                        layouts::store(&mut self.env.cfg.v, &name);
+                        self.save();
+                    }
+                }
+            }
+            i if (ID_LAY..ID_LAY + layouts::MAX + 1).contains(&i) => {
+                let Some((name, on)) = layouts::list(&self.env.cfg.v).into_iter().nth(i - ID_LAY) else { return false };
+                let ask = "Віджет перезапуститься: таймер скинеться, а запис екрана чи скачування перерветься. Продовжити?";
+                if !on && (!self.cards.iter().any(|c| c.hold()) || self.say(ask, MB_YESNO | MB_ICONQUESTION).0 == 6) && layouts::apply(&mut self.env.cfg.v, &name) {
+                    self.save();
+                    self.env.log(&format!("розташування: {name}"));
+                    restart();
+                    return true;
+                }
+            }
+            i if (ID_LAY_DEL..ID_LAY_DEL + layouts::MAX + 1).contains(&i) => {
+                if let Some((name, _)) = layouts::list(&self.env.cfg.v).into_iter().nth(i - ID_LAY_DEL) {
+                    if self.say(&format!("Видалити збережене розташування «{name}»?"), MB_YESNO | MB_ICONQUESTION).0 == 6 {
+                        layouts::remove(&mut self.env.cfg.v, &name);
+                        self.save();
+                    }
+                }
+            }
+            i if (ID_LSND..ID_LSND + 3).contains(&i) => {
+                let mode = ["off", "beep", "voice"][i - ID_LSND];
+                self.env.cfg.v["lightSound"] = serde_json::json!(mode);
+                self.save();
+                if mode != "off" {
+                    cards::light::ring(&self.env, mode); // відразу чути, як це звучатиме
+                }
+            }
+            ID_AUTOUPD => {
+                let v = !self.env.cfg.b("autoUpdate", false);
+                self.env.cfg.v["autoUpdate"] = serde_json::json!(v);
+                self.upd_retry = None;
+                self.save();
             }
             ID_UPDATE_SKIP => {
                 if let Some((v, _)) = self.upd.take() {
+                    self.upd_now = false; // якщо вже завантажується - не встановлювати
+                    self.upd_ready = None;
                     if let Some(o) = self.env.cfg.v.as_object_mut() {
                         o.insert("skipUpdate".into(), serde_json::Value::String(v));
                     }
@@ -1471,7 +1596,6 @@ impl App {
     }
 
     fn on_update(&mut self, sub: &str, res: Result<String, String>) {
-        let t = "Оновлення віджета";
         match (sub, res) {
             ("bg", Ok(r)) => self.set_update(&r),
             ("bg", Err(e)) => self.env.log(&format!("update bg: {e}")),
@@ -1482,19 +1606,24 @@ impl App {
                 let (ver, url) = r.split_once('|').unwrap_or((&r, ""));
                 let q = format!("Доступна версія {ver} (у вас {}).\nЗавантажити й встановити? Віджет перезапуститься.", update::VERSION);
                 if self.say(&q, MB_YESNO | MB_ICONQUESTION).0 == 6 {
-                    self.env.toast.push((t.into(), format!("Завантажую {ver}…")));
-                    update::install(&self.env, url.to_string());
+                    self.update_now(ver.to_string(), url.to_string());
                 }
             }
-            ("done", Ok(_)) => {
-                self.env.log("оновлено, перезапуск");
-                shell::restart();
-                unsafe { PostQuitMessage(0) };
+            ("ready", Ok(p)) => {
+                if let Some(v) = self.upd_job.take() {
+                    self.upd_ready = Some((v, p));
+                    if self.upd_now {
+                        self.apply_update();
+                    }
+                }
+            }
+            ("ready", Err(e)) => {
+                self.upd_job = None;
+                self.update_failed(e);
             }
             ("check", Err(e)) => {
                 self.say(&format!("Не вдалося перевірити оновлення:\n{e}"), MB_OK | MB_ICONWARNING);
             }
-            (_, Err(e)) => self.env.toast.push((t.into(), format!("Не вдалось: {e}"))),
             _ => {}
         }
     }
@@ -1538,6 +1667,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let now = Local::now();
                 if now.second() != app.last_sec {
                     app.last_sec = now.second();
+                    app.drain(); // відповіді, що прийшли, поки було відкрите меню чи вікно із запитанням
                     app.do_tick();
                     app.render();
                 } else if {
@@ -1779,6 +1909,12 @@ fn main() {
     let mut cfg_arg = None;
     let mut tv_cli = None;
     let mut test_alarm = None;
+    // перевірка завантаженого оновлення (update::probe): назвати версію й вийти, без вікон
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), "{}", update::VERSION);
+        return;
+    }
     for a in std::env::args().skip(1) {
         if let Some(p) = a.strip_prefix("--tv-key=") {
             tv_cli = Some(p.to_string());
@@ -1808,7 +1944,7 @@ fn main() {
         // службовий режим: --test-alarm=beep|voice|файл.wav програє сигнал таймера за налаштуваннями (timerVoice, timerSay, timerSeconds) і виходить
         if let Some(mode) = test_alarm {
             let secs = cfg.i("timerSeconds", 8).clamp(2, 30) as u32;
-            alarm::play(&mode, &cfg.s("timerVoice", ""), &cfg.s("timerSay", "Час вийшов"), secs);
+            alarm::play(&mode, &cfg.s("timerVoice", ""), &cfg.s("timerSay", "Час вийшов"), secs, &root.join("sounds\\timer.wav"));
             std::thread::sleep(std::time::Duration::from_secs(if mode == "voice" { 8 } else { secs as u64 + 1 }));
             return;
         }
@@ -1909,6 +2045,11 @@ fn main() {
             stamp: None,
             upd: None,
             upd_next: None,
+            upd_job: None,
+            upd_ready: None,
+            upd_now: false,
+            upd_retry: None,
+            bye: false,
             edit: false,
             edit_until: Instant::now(),
             tip_xy: (0.0, 0.0),
@@ -1936,6 +2077,9 @@ fn main() {
             app.env.toast.push(("Помилка в config.json".into(), CFG_BAD.into()));
         }
         update::cleanup();
+        if update::just_updated(&app.env) {
+            app.env.toast.push(("Віджет оновлено".into(), format!("Тепер працює версія {}", update::VERSION)));
+        }
         shell::tray_add(wins[0], &app.env.root);
         if app.env.cfg.b("pinToDesktop", false) && !app.top {
             if let Some(ww) = shell::find_workerw() {

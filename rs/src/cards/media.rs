@@ -969,6 +969,9 @@ impl Card for Media {
     fn dirty(&mut self) -> bool {
         std::mem::take(&mut self.yt_dirty)
     }
+    fn hold(&self) -> bool {
+        DL_BUSY.load(Ordering::SeqCst)
+    }
     fn title(&self) -> Option<String> {
         Some(self.head.clone())
     }

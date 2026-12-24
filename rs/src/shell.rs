@@ -78,10 +78,8 @@ pub fn cfg_stamp(env: &Env) -> Option<std::time::SystemTime> {
     std::fs::metadata(&env.cfg.path).and_then(|m| m.modified()).ok()
 }
 
-pub fn restart() {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn();
-    }
+pub fn restart() -> bool {
+    std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn()).is_ok()
 }
 
 fn startup_lnk() -> PathBuf {
@@ -385,6 +383,9 @@ pub struct MenuState {
     pub keys: Vec<(usize, String, String, bool, u8)>, // індекс картки, ключ, назва, показується, номер колонки
     pub drives_show: String,
     pub led_mode: String,
+    pub light_sound: String, // lightSound: off | beep | voice | файл .wav
+    pub auto_update: bool,
+    pub layouts: Vec<(String, bool)>, // збережені розташування і чи воно зараз діє
     pub update: Option<String>, // версія, яка чекає встановлення
     pub far_empty: bool,        // крайня ліва колонка порожня: у списку з'являється місце для скидання
 }
@@ -410,6 +411,11 @@ pub const ID_HOVERBAR: usize = 9;
 pub const ID_ACTIONS: usize = 11;
 pub const ID_TIPS: usize = 14;
 pub const ID_HELP: usize = 15;
+pub const ID_AUTOUPD: usize = 16;
+pub const ID_LAY_SAVE: usize = 17;
+pub const ID_LSND: usize = 220; // 220 вимкнено, 221 гудок, 222 голос
+pub const ID_LAY: usize = 800; // + індекс: перейти на збережене розташування
+pub const ID_LAY_DEL: usize = 850; // + індекс: видалити
 pub const HELP_URL: &str = "https://github.com/sergiokapone/desktop-widget/blob/main/HELP.md";
 pub const ID_MON: usize = 400; // 400 дублювати, 401.. монітори
 pub const ID_MODE: usize = 300; // 300 вертикальний, 301 горизонтальний
@@ -601,6 +607,20 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         add(mm, ID_MODE, "Вертикальний", !st.horiz);
         add(mm, ID_MODE + 1, "Горизонтальний", st.horiz);
         sub(m, mm, "Режим");
+        let ly = CreatePopupMenu().unwrap();
+        add(ly, ID_LAY_SAVE, "Зберегти поточне…", false);
+        if !st.layouts.is_empty() {
+            sep(ly);
+            let ld = CreatePopupMenu().unwrap();
+            for (i, (name, on)) in st.layouts.iter().enumerate() {
+                let n = name.replace('&', "&&");
+                add(ly, ID_LAY + i, &n, *on);
+                add(ld, ID_LAY_DEL + i, &n, false);
+            }
+            sep(ly);
+            sub(ly, ld, "Видалити");
+        }
+        sub(m, ly, "Розташування");
         add(m, ID_EDIT, "Перетягувати картки", st.edit);
         let th = CreatePopupMenu().unwrap();
         add(th, ID_THEME, "Авто (як у Windows)", st.theme != "dark" && st.theme != "light");
@@ -620,7 +640,8 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         } else {
             add(m, ID_MIRROR, "Дублювати на всіх моніторах", st.mirror);
         }
-        // Диски
+        // налаштування окремих карток - усі в одному підменю, щоб головне меню лишалось спільним для всього віджета
+        let cm = CreatePopupMenu().unwrap();
         let dm = CreatePopupMenu().unwrap();
         let lm = CreatePopupMenu().unwrap();
         add(lm, ID_LIST, "Усі диски", st.drives_show != "removable");
@@ -631,7 +652,15 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         add(om, ID_LED + 1, "Лише на змінних", st.led_mode == "removable");
         add(om, ID_LED + 2, "Вимкнено", st.led_mode == "off");
         sub(dm, om, "Світлодіоди активності");
-        sub(m, dm, "Диски");
+        sub(cm, dm, "Диски");
+        let ls = CreatePopupMenu().unwrap();
+        add(ls, ID_LSND, "Вимкнено", matches!(st.light_sound.as_str(), "off" | "none" | ""));
+        add(ls, ID_LSND + 1, "Гудок", st.light_sound == "beep");
+        add(ls, ID_LSND + 2, "Голос", st.light_sound == "voice");
+        let lt = CreatePopupMenu().unwrap();
+        sub(lt, ls, "Звук перед відключенням");
+        sub(cm, lt, "Світло");
+        sub(m, cm, "Налаштування карток");
         add(m, ID_LOCK, "Заблокувати позицію", st.locked);
         add(m, ID_AUTOSTART, "Автозапуск з Windows", autostart_on());
         sep(m);
@@ -639,6 +668,7 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         add(m, ID_HELP, "Довідка: усі налаштування (GitHub)", false);
         add(m, ID_RESTART, "Перезапустити", false);
         add(m, ID_UPDATE, &format!("Перевірити оновлення (v{})", crate::update::VERSION), false);
+        add(m, ID_AUTOUPD, "Оновлювати автоматично", st.auto_update);
         sep(m);
         add(m, ID_EXIT, "Вийти", false);
         let (pt, r) = track(hwnd, m, st.pos, Some(shows));

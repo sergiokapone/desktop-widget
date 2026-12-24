@@ -52,12 +52,17 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Запускає сигнал за налаштуванням; не блокує
-pub fn play(mode: &str, voice: &str, say: &str, seconds: u32) {
+/// Запускає сигнал за налаштуванням; не блокує. file - готовий запис для режиму voice (sounds\\*.wav поруч із config.json):
+/// якщо він є, грає він, а не голос Windows
+pub fn play(mode: &str, voice: &str, say: &str, seconds: u32, file: &std::path::Path) {
     STOP.store(false, Ordering::SeqCst);
     match mode.to_lowercase().as_str() {
         "off" | "none" | "" => {}
         "voice" => {
+            let p = wide(&file.to_string_lossy());
+            if file.is_file() && unsafe { PlaySoundW(PCWSTR(p.as_ptr()), None, SND_FILENAME | SND_ASYNC | SND_NODEFAULT).as_bool() } {
+                return;
+            }
             let (voice, say) = (voice.to_string(), say.to_string());
             std::thread::spawn(move || speak(&voice, &say));
         }

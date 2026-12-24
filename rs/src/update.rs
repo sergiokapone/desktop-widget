@@ -1,5 +1,12 @@
 // Оновлення з GitHub Releases: перевірка останнього релізу, завантаження zip, підміна exe (config.json не чіпаємо).
 use crate::card::Env;
+use std::io::Read;
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const NO_WINDOW: u32 = 0x0800_0000;
 
 const REPO: &str = "sergiokapone/desktop-widget";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -90,15 +97,15 @@ fn query_api() -> Result<String, String> {
     }
 }
 
-/// Потік: завантаження й підміна exe. Відповідь "update|done" = можна перезапускатись
-pub fn install(env: &Env, url: String) {
+/// Потік: завантаження, розпакування й перевірка нового exe. Відповідь "update|ready": шлях до нього; сам віджет ще не змінено
+pub fn fetch(env: &Env, url: String) {
     let cache = env.cache.clone();
-    env.spawn("update|done", move || {
+    env.spawn("update|ready", move || {
         let tmp = cache.join("update");
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
         let zip = tmp.join("new.zip");
-        let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(120)).user_agent("desktop-widget-updater").build();
+        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(120)).user_agent("desktop-widget-updater").build();
         let mut rd = agent.get(&url).call().map_err(|e| e.to_string())?.into_reader();
         let mut f = std::fs::File::create(&zip).map_err(|e| e.to_string())?;
         std::io::copy(&mut rd, &mut f).map_err(|e| e.to_string())?;
@@ -106,7 +113,7 @@ pub fn install(env: &Env, url: String) {
         // bsdtar з Windows 10+ розпаковує zip
         let out = tmp.join("x");
         std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-        let st = std::process::Command::new("tar").arg("-xf").arg(&zip).arg("-C").arg(&out).status().map_err(|e| e.to_string())?;
+        let st = Command::new("tar").arg("-xf").arg(&zip).arg("-C").arg(&out).creation_flags(NO_WINDOW).status().map_err(|e| e.to_string())?;
         if !st.success() {
             return Err("не вдалось розпакувати zip".into());
         }
@@ -123,15 +130,79 @@ pub fn install(env: &Env, url: String) {
             }
         }
         let new = found.ok_or("у zip немає desktop-widget.exe")?;
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let old = exe.with_extension("exe.old");
-        let _ = std::fs::remove_file(&old);
-        std::fs::rename(&exe, &old).map_err(|e| e.to_string())?; // запущений exe можна перейменувати
-        if let Err(e) = std::fs::copy(&new, &exe) {
-            let _ = std::fs::rename(&old, &exe);
-            return Err(e.to_string());
+        // новий exe має запуститись і справді бути новішим: інакше віджет не стартував би або оновлювався б по колу
+        let v = probe(&new)?;
+        if parse_ver(&v) <= parse_ver(VERSION) {
+            return Err(format!("у zip версія {v}, а не новіша за {VERSION}"));
         }
-        let _ = std::fs::remove_dir_all(&tmp);
-        Ok("ok".into())
+        Ok(new.to_string_lossy().into_owned())
     });
+}
+
+/// Запускає exe з --version і повертає, що він відповів
+fn probe(exe: &Path) -> Result<String, String> {
+    let mut c = Command::new(exe).arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(NO_WINDOW).spawn().map_err(|e| format!("новий exe не запускається: {e}"))?;
+    let t = Instant::now();
+    let st = loop {
+        match c.try_wait().map_err(|e| e.to_string())? {
+            Some(st) => break st,
+            None if t.elapsed() > Duration::from_secs(30) => {
+                let _ = c.kill();
+                let _ = c.wait();
+                return Err("новий exe не відповів на перевірку".into());
+            }
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    let mut s = String::new();
+    if let Some(mut o) = c.stdout.take() {
+        let _ = o.read_to_string(&mut s);
+    }
+    if !st.success() || parse_ver(&s).is_empty() {
+        return Err(format!("новий exe не пройшов перевірку ({st})"));
+    }
+    Ok(s.trim().to_string())
+}
+
+/// Записи голосу з архіву кладемо поруч із config.json. Наявні не чіпаємо: користувач міг підкласти свої
+fn copy_sounds(env: &Env, new: &Path) {
+    let Some(rd) = new.parent().and_then(|d| std::fs::read_dir(d.join("sounds")).ok()) else { return };
+    let dst = env.root.join("sounds");
+    for p in rd.flatten().map(|e| e.path()).filter(|p| p.extension().map_or(false, |x| x.eq_ignore_ascii_case("wav"))) {
+        let Some(to) = p.file_name().map(|n| dst.join(n)).filter(|t| !t.exists()) else { continue };
+        if let Err(e) = std::fs::create_dir_all(&dst).and_then(|_| std::fs::copy(&p, &to)) {
+            env.log(&format!("оновлення: {}: {e}", to.display()));
+        }
+    }
+}
+
+/// Підміняє exe перевіреним новим і запускає його. Якщо щось не вийшло, повертає старий exe на місце
+pub fn apply(env: &Env, new: &Path) -> Result<(), String> {
+    copy_sounds(env, new);
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let old = exe.with_extension("exe.old");
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(&exe, &old).map_err(|e| e.to_string())?; // запущений exe можна перейменувати
+    let done = env.cache.join(DONE);
+    let r = std::fs::copy(new, &exe).map_err(|e| e.to_string()).and_then(|_| {
+        let _ = std::fs::write(&done, VERSION);
+        if crate::shell::restart() { Ok(()) } else { Err("нова версія не запустилась".into()) }
+    });
+    if r.is_err() {
+        let _ = std::fs::remove_file(&done);
+        let _ = std::fs::remove_file(&exe);
+        let _ = std::fs::rename(&old, &exe);
+    }
+    let _ = std::fs::remove_dir_all(env.cache.join("update"));
+    r
+}
+
+const DONE: &str = "update-done.txt";
+
+/// Перший старт після оновлення: true один раз
+pub fn just_updated(env: &Env) -> bool {
+    let f = env.cache.join(DONE);
+    let r = std::fs::read_to_string(&f).map_or(false, |v| parse_ver(&v) < parse_ver(VERSION));
+    let _ = std::fs::remove_file(f);
+    r
 }

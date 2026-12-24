@@ -31,6 +31,18 @@ pub struct Light {
     view: View,
     soon: Option<Instant>, // до відключення лишилось не більше lightBlinkMin хв: з якого моменту пульсуємо
     drawn_at: Instant,
+    rang: Option<DateTime<Local>>, // про яке відключення вже попередили звуком
+    ring: Option<DateTime<Local>>, // час відключення, про яке треба попередити зараз
+}
+
+/// Чи дозволено звук о цій годині: «8-22» - з 8:00 до 21:59, «22-6» - через північ; порожньо чи нерозбірливо - завжди
+fn hour_ok(range: &str, h: u32) -> bool {
+    let p = range.split_once('-').and_then(|(a, b)| Some((a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?)));
+    match p {
+        Some((a, b)) if a < b => h >= a && h < b,
+        Some((a, b)) if a > b => h >= a || h < b,
+        _ => true,
+    }
 }
 
 fn col_of(s: &str) -> &'static str {
@@ -105,6 +117,8 @@ impl Light {
             view: View { segs: ["na"; 48], idx: 0, state: "Світло…".into(), state_col: "#F2F5F8", big: String::new(), big15: true, next: String::new(), info: String::new(), warn: 0, ang: 0.0 },
             soon: None,
             drawn_at: Instant::now(),
+            rang: None,
+            ring: None,
         };
         l.recalc(env);
         l
@@ -247,6 +261,9 @@ impl Light {
             if es != "off" && all[e] == "off" && m > 0.0 && m <= env.cfg.f("lightBlinkMin", 5.0) {
                 self.soon = was_soon.or_else(|| Some(Instant::now()));
             }
+            if es != "off" && all[e] == "off" && m > 0.0 && m <= env.cfg.f("lightSoundMin", 5.0) && self.rang != Some(at) {
+                self.ring = Some(at);
+            }
             let sp = fmt_span(m).unwrap_or_else(|| if m < 1.0 { "менше хвилини".into() } else { String::new() });
             big = format!("до {}", at.format("%H:%M"));
             small = if sp.is_empty() { String::new() } else { format!("ще {sp}") };
@@ -269,6 +286,12 @@ impl Light {
     fn slots_for(&self, env: &Env, d: DateTime<Local>) -> Option<[&'static str; 48]> {
         self.slots(env, d)
     }
+}
+
+/// Звук попередження: гудок 3 с, голос або свій .wav (голос той самий, що в таймера)
+pub fn ring(env: &Env, mode: &str) {
+    env.log(&format!("light sound: {mode}"));
+    crate::alarm::play(mode, &env.cfg.s("timerVoice", ""), &env.cfg.s("lightSay", "Увага! Скоро вимкнуть світло"), 3, &env.root.join("sounds\\light.wav"));
 }
 
 impl Card for Light {
@@ -305,6 +328,15 @@ impl Card for Light {
             env.fetch("light|data", &format!("https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/{}.json", env.cfg.s("lightRegion", "kyiv-region")), vec![]);
         }
         self.recalc(env);
+        if let Some(at) = self.ring.take() {
+            // один раз на кожне відключення; навіть якщо звук вимкнено чи зараз тихі години
+            self.rang = Some(at);
+            let mode = env.cfg.s("lightSound", "off");
+            if !matches!(mode.to_lowercase().as_str(), "off" | "none" | "") && hour_ok(&env.cfg.s("lightSoundHours", "8-22"), env.now.hour()) {
+                ring(env, &mode);
+                env.toast.push(("Скоро вимкнуть світло".into(), format!("За графіком о {}", at.format("%H:%M"))));
+            }
+        }
     }
     fn data(&mut self, sub: &str, res: Result<String, String>, env: &mut Env) {
         match (sub, res) {
@@ -382,5 +414,15 @@ impl Card for Light {
         cv.circle_line(dx, dy, 3.5, hex("#1B2733"), 1.0);
         cv.text(&ti, &v.info, 6.0, 122.0, w - 12.0);
         total
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn quiet_hours() {
+        let h = |r: &str| (0..24).filter(|h| super::hour_ok(r, *h)).count();
+        assert_eq!((h("8-22"), h("22-6"), h(""), h("abc"), h("0-24")), (14, 8, 24, 24, 24));
+        assert!(!super::hour_ok("8-22", 22) && super::hour_ok("8-22", 8) && super::hour_ok("22-6", 23) && !super::hour_ok("22-6", 6));
     }
 }
