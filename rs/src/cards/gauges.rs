@@ -7,6 +7,8 @@ use windows::Win32::System::Threading::GetSystemTimes;
 
 pub struct Gauges {
     gpu: std::sync::Arc<std::sync::Mutex<Vec<(String, f32)>>>,
+    perf: std::sync::Arc<std::sync::Mutex<Option<f32>>>, // частота ЦП, % від базової (з турбо буває понад 100)
+    slow: u32, // скільки вимірів поспіль ЦП завантажений, а частота низька
     cpu: f32,
     ram: f32,
     prev: Option<(u64, u64, u64)>,
@@ -21,7 +23,10 @@ impl Gauges {
         let gpu = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let g2 = gpu.clone();
         std::thread::spawn(move || gpu_thread(g2));
-        Gauges { gpu, cpu: 0.0, ram: 0.0, prev: None }
+        let perf = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let p2 = perf.clone();
+        std::thread::spawn(move || perf_thread(p2));
+        Gauges { gpu, perf, slow: 0, cpu: 0.0, ram: 0.0, prev: None }
     }
     fn sample(&mut self) {
         unsafe {
@@ -58,6 +63,8 @@ impl Card for Gauges {
     fn tick(&mut self, env: &mut Env) {
         if env.tick % 2 == 0 || self.prev.is_none() {
             self.sample();
+            let low = self.perf.lock().ok().and_then(|p| *p).map_or(false, |p| p < 70.0);
+            self.slow = if low && self.cpu >= 60.0 { self.slow + 1 } else { 0 };
         }
     }
     fn content(&mut self, cv: &mut Cv, w: f32, _env: &Env) -> f32 {
@@ -66,7 +73,10 @@ impl Card for Gauges {
         let gpus = self.gpu.lock().map(|g| g.clone()).unwrap_or_default();
         let rows = if gpus.is_empty() { 1 } else { 2 };
         let row_h = 56.0 + lh;
-        let h = row_h * rows as f32 + 6.0 * (rows - 1) as f32;
+        let grid_h = row_h * rows as f32 + 6.0 * (rows - 1) as f32;
+        let perf = self.perf.lock().ok().and_then(|p| *p);
+        let ft = T::new(9.0).center();
+        let h = grid_h + if perf.is_some() { 2.0 + cv.line_h(&ft) } else { 0.0 };
         if cv.dry {
             return h;
         }
@@ -89,7 +99,40 @@ impl Card for Gauges {
             cv.text(&T::new(12.0).semi().center(), &format!("{:.0}%", pct), x0, y0 + 19.0, 60.0);
             cv.text(&lab, label, slot * cw, y0 + 56.0, cw);
         }
+        if let Some(p) = perf {
+            // ≥ 3 виміри поспіль (~6 с) під навантаженням на низькій частоті: процесор обмежує себе (нагрів або живлення)
+            let (txt, col) = if self.slow >= 3 { (format!("ЦП пригальмовує: {p:.0}% частоти"), WARN) } else { (format!("Частота ЦП: {p:.0}% від базової"), "#9FB2C4") };
+            cv.text(&ft.c(col), &txt, 0.0, grid_h + 2.0, w);
+        }
         h
+    }
+}
+
+/// Частота ЦП відносно базової: звичайний лічильник Windows раз на 2 с, без драйверів і датчиків температури
+fn perf_thread(out: std::sync::Arc<std::sync::Mutex<Option<f32>>>) {
+    use windows::core::w;
+    use windows::Win32::System::Performance::*;
+    unsafe {
+        let mut q = PDH_HQUERY::default();
+        if PdhOpenQueryW(None, 0, &mut q) != 0 {
+            return;
+        }
+        let mut c = PDH_HCOUNTER::default();
+        if PdhAddEnglishCounterW(q, w!("\\Processor Information(_Total)\\% Processor Performance"), 0, &mut c) != 0 {
+            PdhCloseQuery(q);
+            return;
+        }
+        PdhCollectQueryData(q);
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let mut v = PDH_FMT_COUNTERVALUE::default();
+            // 0x8000 = PDH_FMT_NOCAP100: не обрізати турбо на 100%
+            let ok = PdhCollectQueryData(q) == 0 && PdhGetFormattedCounterValue(c, PDH_FMT(PDH_FMT_DOUBLE.0 | 0x8000), None, &mut v) == 0;
+            let val = v.Anonymous.doubleValue as f32;
+            if let Ok(mut o) = out.lock() {
+                *o = (ok && val > 0.0).then_some(val);
+            }
+        }
     }
 }
 
