@@ -111,7 +111,11 @@ impl Card for Calendar {
                 t = t.bold();
             }
             let th = cv.line_h(&t);
+            // сьогодні: біла цифра на синьому в обох темах (світла тема інакше зробила б її чорною)
+            let light = cv.light;
+            cv.light = light && !today;
             cv.text(&t, &d.day().to_string(), x, y0 + (cell_h - th) / 2.0, cw);
+            cv.light = light;
         }
         total
     }

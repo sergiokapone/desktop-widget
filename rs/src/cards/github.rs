@@ -165,7 +165,7 @@ impl Card for Github {
         self.next = None;
     }
     fn tick(&mut self, env: &mut Env) {
-        if self.busy || !env.cfg.show("github") || self.next.map_or(false, |n| env.now < n) {
+        if self.busy || self.next.map_or(false, |n| env.now < n) {
             return;
         }
         self.busy = true;

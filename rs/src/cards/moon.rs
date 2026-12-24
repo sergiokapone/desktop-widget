@@ -80,6 +80,8 @@ impl Card for Moon {
         }
         let cy = top_h / 2.0;
         // диск і освітлена частина (полігон за формулою з WPF-версії)
+        // кольори диска власні для кожної теми: автоматична інверсія зробила б освітлену частину чорною
+        let light = std::mem::replace(&mut cv.light, false);
         cv.circle(20.0, cy, 17.5, hex("#2B3645"));
         cv.circle_line(20.0, cy, 17.5, hex("#4A5C70"), 1.0);
         let cosv = (2.0 * std::f64::consts::PI * p).cos();
@@ -94,7 +96,11 @@ impl Card for Moon {
             let v = std::f32::consts::PI * (1.0 - i as f32 / 36.0);
             pts.push((20.0 + s2 * rx * v.sin(), cy - 18.0 * v.cos()));
         }
-        cv.poly_fill(&pts, hex("#E8EEF5"));
+        cv.poly_fill(&pts, hex(if light { "#F4D88A" } else { "#E8EEF5" }));
+        if light {
+            cv.circle_line(20.0, cy, 17.5, hex("#8A97A6"), 1.0);
+        }
+        cv.light = light;
         let ty = (top_h - st_h) / 2.0;
         let h1 = cv.text(&tn, name, 48.0, ty, text_w);
         cv.text(&tp, &format!("Освітлено {}%", (ill * 100.0).round() as i64), 48.0, ty + h1, text_w);

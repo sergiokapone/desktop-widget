@@ -262,7 +262,7 @@ impl Card for Drives {
         }
     }
     fn tick(&mut self, env: &mut Env) {
-        if env.tick % 5 == 0 || self.list.is_empty() && env.tick < 3 {
+        if env.tick % 5 == 0 || self.list.is_empty() {
             self.refresh(env);
         }
         self.mode = Drives::led_mode(env);

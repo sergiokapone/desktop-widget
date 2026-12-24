@@ -509,7 +509,7 @@ fn concat(ff: &Path, parts: &[PathBuf], out: &Path) -> Result<(), String> {
 }
 
 /// Піки мікрофона і системного звуку (0..1000) з WASAPI IAudioMeterInformation; працює, лише коли відповідне джерело увімкнене
-fn meter_thread(want_mic: Arc<AtomicBool>, want_sys: Arc<AtomicBool>, mic_lvl: Arc<AtomicU32>, sys_lvl: Arc<AtomicU32>, mic_name: String) {
+fn meter_thread(want_mic: Arc<AtomicBool>, want_sys: Arc<AtomicBool>, mic_lvl: Arc<AtomicU32>, sys_lvl: Arc<AtomicU32>, mic_name: String, run: Arc<AtomicBool>) {
     use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::*;
@@ -519,7 +519,7 @@ fn meter_thread(want_mic: Arc<AtomicBool>, want_sys: Arc<AtomicBool>, mic_lvl: A
         let mut m_sys: Option<IAudioMeterInformation> = None;
         let mut retry_mic = Instant::now() - Duration::from_secs(5);
         let mut retry_sys = Instant::now() - Duration::from_secs(5);
-        loop {
+        while run.load(Ordering::Relaxed) {
             let wm = want_mic.load(Ordering::Relaxed);
             let ws = want_sys.load(Ordering::Relaxed);
             if !wm {
@@ -574,6 +574,7 @@ pub struct Rec {
     want_sys: Arc<AtomicBool>,
     mic_lvl: Arc<AtomicU32>,
     sys_lvl: Arc<AtomicU32>,
+    meter: Option<Arc<AtomicBool>>, // потік рівнів звуку працює, лише поки картку показано
     ctrl: Arc<AudioCtrl>,
     shown_mic: f32,
     shown_sys: f32,
@@ -622,15 +623,12 @@ impl Rec {
             mic_vol: AtomicU32::new(mic_vol),
             sys_vol: AtomicU32::new(sys_vol),
         });
-        {
-            let (wm, ws, ml, sl, mn) = (want_mic.clone(), want_sys.clone(), mic_lvl.clone(), sys_lvl.clone(), ini.mic_name.clone());
-            std::thread::spawn(move || meter_thread(wm, ws, ml, sl, mn));
-        }
-        let mut r = Rec {
+        Rec {
             want_mic,
             want_sys,
             mic_lvl,
             sys_lvl,
+            meter: None,
             ctrl,
             shown_mic: 0.0,
             shown_sys: 0.0,
@@ -663,9 +661,7 @@ impl Rec {
             last_file: None,
             stamp: String::new(),
             saved: Arc::new(AtomicBool::new(true)),
-        };
-        r.probe();
-        r
+        }
     }
 
     fn probe(&mut self) {
@@ -986,7 +982,18 @@ impl Card for Rec {
         let qs = (self.shown_sys * 24.0).round() as i32;
         (qm != self.drawn_qm || qs != self.drawn_qs) && self.last_q.elapsed() >= Duration::from_millis(80)
     }
+    fn sleep(&mut self) {
+        if let Some(m) = self.meter.take() {
+            m.store(false, Ordering::Relaxed);
+        }
+    }
     fn tick(&mut self, env: &mut Env) {
+        if self.meter.is_none() && self.ff.is_some() {
+            let run = Arc::new(AtomicBool::new(true));
+            let (wm, ws, ml, sl, mn, r) = (self.want_mic.clone(), self.want_sys.clone(), self.mic_lvl.clone(), self.sys_lvl.clone(), self.ini.mic_name.clone(), run.clone());
+            std::thread::spawn(move || meter_thread(wm, ws, ml, sl, mn, r));
+            self.meter = Some(run);
+        }
         // ffmpeg міг з'явитися/зникнути в PATH
         if self.st == St::Idle && (env.tick >= self.last_check + 60 || self.last_check == 0) {
             self.last_check = env.tick.max(1);
@@ -1265,7 +1272,9 @@ impl Card for Rec {
         if rec_w > 0.0 {
             let hov = cv.hov(300);
             cv.rect(x, by, rec_w, btn_h, btn_h / 2.0, hex(if hov { "#FFE5564A" } else { "#FFCF3D33" }));
+            let light = std::mem::replace(&mut cv.light, false); // біла крапка на червоному в обох темах
             cv.rect(x + rec_w / 2.0 - 5.0, by + btn_h / 2.0 - 5.0, 10.0, 10.0, 5.0, hex("#FFFFFFFF"));
+            cv.light = light;
             cv.hit(x, by, rec_w, btn_h, 300);
             if env.cfg.b("cardActions", true) {
                 let it = T::new(15.0).mdl();

@@ -113,6 +113,9 @@ struct App {
     pending_menu: bool,                  // меню з кнопки «⋯» відкриваємо при відпусканні кнопки миші
     last_sec: u32,
     frames: u64,
+    asleep: Vec<bool>,   // приховані картки, яким уже сказано sleep()
+    base: Vec<u8>,       // готове тло карток (тіні, скло, рамки): найдорожча частина кадру, а змінюється рідко
+    base_key: Vec<u32>,  // за яких розмірів і станів його намальовано
     part: Option<usize>, // наступний render() можна обмежити однією карткою (швидка анімація, напр. рівень мікрофона)
     born: Instant,
     top: bool,
@@ -672,12 +675,19 @@ impl App {
         } else {
             (1.0, 1.0, 1.0, 1.0)
         };
-        let part = self.part.take().filter(|&pi| self.can_partial(pi, &placed, wpx, hpx, s));
+        let ga = self.env.cfg.i("glassAlpha", 200).clamp(60, 255) as u8;
+        let mut key: Vec<u32> = vec![wpx as u32, hpx as u32, s.to_bits(), light as u32, self.edit as u32, shadow_n as u32, shadow_a as u32, ga as u32];
+        for p in placed.iter().filter(|p| !p.ch.plain) {
+            key.extend([p.x, p.y, p.w, p.h, p.ch.border].map(f32::to_bits));
+            key.extend([self.cards[p.idx].warn() as u32, p.ch.bg.is_some() as u32, u32::from_le_bytes(p.ch.bg.unwrap_or([0; 4]))]);
+        }
+        let same_base = key == self.base_key && self.base.len() == self.cv.pm.data().len();
+        let part = self.part.take().filter(|&pi| same_base && self.can_partial(pi, &placed, wpx, hpx, s));
         let mut dirty_rect: Option<(i32, i32, i32, i32)> = None;
         let mut redraw: Vec<usize> = Vec::new();
         let mut redraw_content: Vec<usize> = Vec::new();
         if let Some(pi) = part {
-            // частковий кадр: очищаємо прямокутник картки разом з її тінню й перемальовуємо її та сусідів, чия тінь чи край
+            // частковий кадр: повертаємо чисте тло в прямокутнику картки разом з її тінню й перемальовуємо її та сусідів, чия тінь чи край
             // потрапили в цей прямокутник; усе малювання (вектори й текст) обрізається точно по пікселях цього прямокутника
             if let Some(p) = placed.iter().find(|p| p.idx == pi) {
                 let x0 = (((p.x - ml) * s).floor().max(0.0)) as i32;
@@ -688,7 +698,8 @@ impl App {
                 let data = self.cv.pm.data_mut();
                 for row in y0..y1 {
                     let o = row as usize * stride;
-                    data[o + x0 as usize * 4..o + x1 as usize * 4].fill(0);
+                    let r = o + x0 as usize * 4..o + x1 as usize * 4;
+                    data[r.clone()].copy_from_slice(&self.base[r]);
                 }
                 let (rx0, ry0, rx1, ry1) = (x0 as f32 / s, y0 as f32 / s, x1 as f32 / s, y1 as f32 / s);
                 redraw = placed
@@ -713,6 +724,14 @@ impl App {
             }
         } else {
             self.cv.clear();
+            if same_base {
+                self.cv.pm.data_mut().copy_from_slice(&self.base);
+            } else {
+                self.draw_base(&placed, light, ga, shadow_n, shadow_a);
+                self.base.clear();
+                self.base.extend_from_slice(self.cv.pm.data());
+                self.base_key = key;
+            }
         }
         if self.ghost {
             // порожня крайня ліва колонка: ціль для скидання картки
@@ -732,40 +751,10 @@ impl App {
             if part.is_some() && !redraw.contains(&p.idx) {
                 continue;
             }
-            let warn = self.cards[p.idx].warn();
             if !p.ch.plain {
                 self.cv.light = false;
-                let ga = self.env.cfg.i("glassAlpha", 200).clamp(60, 255) as u8;
-                let bg = match (p.ch.bg, light) {
-                    (Some(c), false) => c,
-                    // власний фон (тривога) у світлій темі: пастельний відтінок того ж кольору
-                    (Some(c), true) => [(255.0 - (255.0 - c[0] as f32) * 0.22) as u8, (255.0 - (255.0 - c[1] as f32) * 0.22) as u8, (255.0 - (255.0 - c[2] as f32) * 0.22) as u8, 0xE0],
-                    (None, false) => {
-                        let mut c = hex("#121C27");
-                        c[3] = ga;
-                        c
-                    }
-                    (None, true) => {
-                        let mut c = hex("#F6F8FB");
-                        c[3] = ga.max(0xE6);
-                        c
-                    }
-                };
                 self.cv.ox = 0.0;
                 self.cv.oy = 0.0;
-                // глибина: м'яка тінь знизу, скло і тонкий світлий відблиск по верхній грані
-                for k in (0..shadow_n).rev() {
-                    let e = k as f32 * 0.9;
-                    self.cv.rect(p.x - e, p.y + 1.5 - e * 0.4, p.w + 2.0 * e, p.h + 2.0 * e, 10.0 + e, [0, 0, 0, shadow_a]);
-                }
-                self.cv.rect(p.x, p.y, p.w, p.h, 10.0, bg);
-                self.cv.rect(p.x + 8.0, p.y + 1.0, p.w - 16.0, 1.0, 0.5, hex(if light { "#99FFFFFF" } else { "#1EFFFFFF" }));
-                self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex(if light { "#30000000" } else { "#30FFFFFF" }), p.ch.border.max(1.0));
-                if warn > 0 {
-                    // стан картки видно й без рамки: легка заливка кольором стану
-                    self.cv.rect(p.x, p.y, p.w, p.h, 10.0, hex(if warn >= 2 { "#16FF5A4D" } else { "#12FFB547" }));
-                    self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex(if warn >= 2 { BAD } else { WARN }), 2.0);
-                }
                 if let Some(k) = self.cards[p.idx].pulse().filter(|_| !self.edit) {
                     // м'яке «дихання» бурштином: світло скоро вимкнуть
                     let fade = |a: f32| -> Col {
@@ -775,14 +764,6 @@ impl App {
                     };
                     self.cv.rect(p.x, p.y, p.w, p.h, 10.0, fade(34.0));
                     self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, fade(200.0), 2.0);
-                }
-                if warn == 0 && self.edit {
-                    self.cv.rect(p.x, p.y, p.w, p.h, 10.0, hex("#1447A8FF"));
-                    self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex("#47A8FF"), 1.5);
-                    // «ручка»: три крапки зверху по центру, картку можна взяти
-                    for k in -1..=1 {
-                        self.cv.circle(p.x + p.w / 2.0 + k as f32 * 6.0, p.y + 5.0, 1.4, hex("#9AD0FF"));
-                    }
                 }
             }
             if part.is_some() && !redraw_content.contains(&p.idx) {
@@ -905,6 +886,54 @@ impl App {
         unsafe { self.present(dirty_rect) };
     }
 
+    /// тло карток: тінь, скло, рамка стану, вигляд у режимі перетягування
+    fn draw_base(&mut self, placed: &[Placed], light: bool, ga: u8, shadow_n: i32, shadow_a: u8) {
+        for p in placed {
+            let warn = self.cards[p.idx].warn();
+            if !p.ch.plain {
+                self.cv.light = false;
+                let bg = match (p.ch.bg, light) {
+                    (Some(c), false) => c,
+                    // власний фон (тривога) у світлій темі: пастельний відтінок того ж кольору
+                    (Some(c), true) => [(255.0 - (255.0 - c[0] as f32) * 0.22) as u8, (255.0 - (255.0 - c[1] as f32) * 0.22) as u8, (255.0 - (255.0 - c[2] as f32) * 0.22) as u8, 0xE0],
+                    (None, false) => {
+                        let mut c = hex("#121C27");
+                        c[3] = ga;
+                        c
+                    }
+                    (None, true) => {
+                        let mut c = hex("#F6F8FB");
+                        c[3] = ga.max(0xE6);
+                        c
+                    }
+                };
+                self.cv.ox = 0.0;
+                self.cv.oy = 0.0;
+                // глибина: м'яка тінь знизу, скло і тонкий світлий відблиск по верхній грані
+                for k in (0..shadow_n).rev() {
+                    let e = k as f32 * 0.9;
+                    self.cv.rect(p.x - e, p.y + 1.5 - e * 0.4, p.w + 2.0 * e, p.h + 2.0 * e, 10.0 + e, [0, 0, 0, shadow_a]);
+                }
+                self.cv.rect(p.x, p.y, p.w, p.h, 10.0, bg);
+                self.cv.rect(p.x + 8.0, p.y + 1.0, p.w - 16.0, 1.0, 0.5, hex(if light { "#99FFFFFF" } else { "#1EFFFFFF" }));
+                self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex(if light { "#30000000" } else { "#30FFFFFF" }), p.ch.border.max(1.0));
+                if warn > 0 {
+                    // стан картки видно й без рамки: легка заливка кольором стану
+                    self.cv.rect(p.x, p.y, p.w, p.h, 10.0, hex(if warn >= 2 { "#16FF5A4D" } else { "#12FFB547" }));
+                    self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex(if warn >= 2 { BAD } else { WARN }), 2.0);
+                }
+                if warn == 0 && self.edit {
+                    self.cv.rect(p.x, p.y, p.w, p.h, 10.0, hex("#1447A8FF"));
+                    self.cv.rect_line(p.x, p.y, p.w, p.h, 10.0, hex("#47A8FF"), 1.5);
+                    // «ручка»: три крапки зверху по центру, картку можна взяти
+                    for k in -1..=1 {
+                        self.cv.circle(p.x + p.w / 2.0 + k as f32 * 6.0, p.y + 5.0, 1.4, hex("#9AD0FF"));
+                    }
+                }
+            }
+        }
+    }
+
     /// чи можна перемалювати лише одну картку: нічого, крім неї, не змінилося і поверх карток немає накладок
     fn can_partial(&self, pi: usize, placed: &[Placed], wpx: i32, hpx: i32, s: f32) -> bool {
         let quiet = self.peek.is_none()
@@ -982,8 +1011,18 @@ impl App {
         }
         self.env.now = Local::now();
         self.env.tick += 1;
-        for c in self.cards.iter_mut() {
-            c.tick(&mut self.env);
+        self.asleep.resize(self.cards.len(), false);
+        for (i, c) in self.cards.iter_mut().enumerate() {
+            // прихована картка спить: ні запитів, ні потоків, ні попереджень. Винятки: розпочате (таймер, запис, скачування)
+            // доводимо до кінця, а погода дає схід і захід картці «Місяць і день»
+            let k = c.key();
+            if self.env.cfg.show(&k) || c.hold() || (k == "weather" && self.env.cfg.show("moon")) {
+                self.asleep[i] = false;
+                c.tick(&mut self.env);
+            } else if !self.asleep[i] {
+                self.asleep[i] = true;
+                c.sleep();
+            }
         }
         self.housekeeping();
         if !self.bye {
@@ -1773,8 +1812,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     app.do_tick();
                     app.render();
                 } else if {
-                    // приховані картки не малюються, тож їхній dirty() ніколи не скинувся б і віджет перемальовувався б кожні 50 мс
-                    let dirt: Vec<usize> = (0..app.cards.len()).filter(|&i| app.cards[i].dirty() && app.visible(i)).collect();
+                    let dirt: Vec<usize> = (0..app.cards.len()).filter(|&i| app.visible(i) && app.cards[i].dirty()).collect();
                     if dirt.len() == 1 {
                         app.part = Some(dirt[0]);
                     }
@@ -2134,6 +2172,9 @@ fn main() {
             pending_menu: false,
             last_sec: 99,
             frames: 0,
+            asleep: vec![],
+            base: vec![],
+            base_key: vec![],
             part: None,
             born,
             top,

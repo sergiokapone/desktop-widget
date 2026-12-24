@@ -12,6 +12,13 @@ pub struct Gauges {
     cpu: f32,
     ram: f32,
     prev: Option<(u64, u64, u64)>,
+    run: Option<Run>, // фонові потоки працюють, лише поки картку показано
+}
+
+type Run = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
+fn on(r: &Run) -> bool {
+    r.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn ft(f: FILETIME) -> u64 {
@@ -21,12 +28,8 @@ fn ft(f: FILETIME) -> u64 {
 impl Gauges {
     pub fn new() -> Gauges {
         let gpu = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let g2 = gpu.clone();
-        std::thread::spawn(move || gpu_thread(g2));
         let perf = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let p2 = perf.clone();
-        std::thread::spawn(move || perf_thread(p2));
-        Gauges { gpu, perf, slow: 0, cpu: 0.0, ram: 0.0, prev: None }
+        Gauges { gpu, perf, slow: 0, cpu: 0.0, ram: 0.0, prev: None, run: None }
     }
     fn sample(&mut self) {
         unsafe {
@@ -60,7 +63,21 @@ impl Card for Gauges {
     fn vcenter(&self) -> bool {
         true
     }
+    fn sleep(&mut self) {
+        if let Some(r) = self.run.take() {
+            r.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.prev = None;
+        self.slow = 0;
+    }
     fn tick(&mut self, env: &mut Env) {
+        if self.run.is_none() {
+            let r: Run = std::sync::Arc::new(true.into());
+            let (g, p, r1, r2) = (self.gpu.clone(), self.perf.clone(), r.clone(), r.clone());
+            std::thread::spawn(move || gpu_thread(g, r1));
+            std::thread::spawn(move || perf_thread(p, r2));
+            self.run = Some(r);
+        }
         if env.tick % 2 == 0 || self.prev.is_none() {
             self.sample();
             let low = self.perf.lock().ok().and_then(|p| *p).map_or(false, |p| p < 70.0);
@@ -109,7 +126,7 @@ impl Card for Gauges {
 }
 
 /// Частота ЦП відносно базової: звичайний лічильник Windows раз на 2 с, без драйверів і датчиків температури
-fn perf_thread(out: std::sync::Arc<std::sync::Mutex<Option<f32>>>) {
+fn perf_thread(out: std::sync::Arc<std::sync::Mutex<Option<f32>>>, run: Run) {
     use windows::core::w;
     use windows::Win32::System::Performance::*;
     unsafe {
@@ -123,7 +140,7 @@ fn perf_thread(out: std::sync::Arc<std::sync::Mutex<Option<f32>>>) {
             return;
         }
         PdhCollectQueryData(q);
-        loop {
+        while on(&run) {
             std::thread::sleep(std::time::Duration::from_secs(2));
             let mut v = PDH_FMT_COUNTERVALUE::default();
             // 0x8000 = PDH_FMT_NOCAP100: не обрізати турбо на 100%
@@ -133,11 +150,12 @@ fn perf_thread(out: std::sync::Arc<std::sync::Mutex<Option<f32>>>) {
                 *o = (ok && val > 0.0).then_some(val);
             }
         }
+        PdhCloseQuery(q);
     }
 }
 
 /// Фоновий збір навантаження GPU: лічильники PDH «GPU Engine» по LUID адаптера + імена з DXGI.
-fn gpu_thread(out: std::sync::Arc<std::sync::Mutex<Vec<(String, f32)>>>) {
+fn gpu_thread(out: std::sync::Arc<std::sync::Mutex<Vec<(String, f32)>>>, run: Run) {
     use windows::core::w;
     use windows::Win32::Graphics::Dxgi::*;
     use windows::Win32::System::Performance::*;
@@ -167,8 +185,7 @@ fn gpu_thread(out: std::sync::Arc<std::sync::Mutex<Vec<(String, f32)>>>) {
     } else {
         ads.iter().map(|a| if a.1 { "GPU".to_string() } else { "iGPU".to_string() }).collect()
     };
-    let mut round = 0u32;
-    loop {
+    while on(&run) {
         unsafe {
             let mut q = PDH_HQUERY::default();
             if PdhOpenQueryW(None, 0, &mut q) != 0 {
@@ -183,6 +200,9 @@ fn gpu_thread(out: std::sync::Arc<std::sync::Mutex<Vec<(String, f32)>>>) {
             // інстанси перечитуємо раз на ~60 с (нові процеси створюють нові інстанси)
             for _ in 0..30 {
                 std::thread::sleep(std::time::Duration::from_secs(2));
+                if !on(&run) {
+                    break;
+                }
                 PdhCollectQueryData(q);
                 let (mut size, mut count) = (0u32, 0u32);
                 let _ = PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &mut size, &mut count, None);
@@ -223,7 +243,5 @@ fn gpu_thread(out: std::sync::Arc<std::sync::Mutex<Vec<(String, f32)>>>) {
             }
             PdhCloseQuery(q);
         }
-        round += 1;
-        let _ = round;
     }
 }

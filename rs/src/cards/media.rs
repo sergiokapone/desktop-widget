@@ -978,6 +978,12 @@ impl Card for Media {
     fn visible(&self) -> bool {
         self.visible
     }
+    fn sleep(&mut self) {
+        self.stop_helper();
+        self.start_at = Local::now();
+        self.smtc = None;
+        self.visible = false;
+    }
     fn tick(&mut self, env: &mut Env) {
         if !env.cfg.show("media") {
             self.stop_helper();
