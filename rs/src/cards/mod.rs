@@ -7,6 +7,7 @@ pub mod clock;
 pub mod date;
 pub mod drives;
 pub mod gauges;
+pub mod github;
 pub mod hist;
 pub mod light;
 pub mod lostfilm;
@@ -40,6 +41,7 @@ pub fn build(env: &Env) -> Vec<Box<dyn Card>> {
     v.push(Box::new(rates::Rates::new()));
     v.push(Box::new(lostfilm::LostFilm::new()));
     v.push(Box::new(arxiv::Arxiv::new()));
+    v.push(Box::new(github::Github::new()));
     v.push(Box::new(net::Net::new()));
     v.push(Box::new(moon::Moon));
     v.push(Box::new(space::Space::new()));

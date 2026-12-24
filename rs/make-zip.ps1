@@ -45,7 +45,7 @@ try {
     foreach ($f in 'light.wav', 'timer.wav') { Copy-Item (Join-Path $root "sounds\$f") $snd -ErrorAction Stop }
 
     # запобіжник: у пакеті не має бути ключів і особистих даних
-    $bad = Get-ChildItem $pkg -Recurse -File -Include *.ps1, *.json, *.md, *.txt | Select-String -Pattern '"alertToken"\s*:\s*"[^"]+"|calendar\.google\.com/calendar/ical/[^/".\s][^"\s]*/basic\.ics' -List
+    $bad = Get-ChildItem $pkg -Recurse -File -Include *.ps1, *.json, *.md, *.txt | Select-String -Pattern '"(alert|github)Token"\s*:\s*"[^"]+"|calendar\.google\.com/calendar/ical/[^/".\s][^"\s]*/basic\.ics' -List
     if ($bad) { throw "У пакеті знайдено особисті дані: $($bad.Path -join ', ')" }
 
     $zip = Join-Path $dist ('DesktopWidget-rs-' + (Get-Date -Format 'yyyyMMdd') + '.zip')

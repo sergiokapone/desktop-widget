@@ -84,7 +84,7 @@
 | `tooltips` | true | підказки на картках: що показує, звідки дані, пороги кольорів; на курсі НБУ ще й графік за 30 днів |
 | `tipDelayMs` | 900 | затримка перед появою підказки |
 | `placement` | — | порядок карток: `{"right": [...], "left": [...], "far": [...]}`; краще керувати з меню |
-| `show` | усі true | `{"clock": true, "light": false, ...}` — які картки показувати. Ключі: `clock weather calendar date battery gauges drives light alert air rates lostfilm arxiv net moon space procs hist media tv timer rec phone` |
+| `show` | усі true | `{"clock": true, "light": false, ...}` — які картки показувати. Ключі: `clock weather calendar date battery gauges drives light alert air rates lostfilm arxiv net moon space procs hist media tv timer rec phone github` (`github` типово `false`) |
 | `layoutPos` | — | службовий: запам'ятовує позицію окремо для кожного режиму. Не редагуйте |
 | `layouts` | — | збережені розташування за назвами: монітор і позиція, режим, порядок карток і які показано. Решта налаштувань (токени, місто, тема) при виборі не міняється. Керуйте з меню; назву можна змінити й тут |
 | `checkUpdates` | true | раз на добу тихо перевіряти GitHub Releases |
@@ -154,6 +154,19 @@
 | `lostfilmMax`, `lostfilmSeconds`, `lostfilmMinutes` | 8 / 8 / 15 | скільки слайдів, як часто гортати, як часто оновлювати |
 | `arxiv` | — | категорії, напр. `["gr-qc","hep-th"]`. **Без цього ключа картки немає** |
 | `arxivMax`, `arxivSeconds`, `arxivMinutes` | 5 / 12 / 30 | скільки статей, гортання, оновлення |
+
+### GitHub
+
+Картка типово вимкнена: меню > «Віджети» > GitHub. Поки вона вимкнена, запитів до GitHub немає.
+
+| Ключ | За замовчуванням | Опис |
+|---|---|---|
+| `githubToken` | — | токен GitHub. Не потрібен, якщо встановлено [GitHub CLI](https://cli.github.com/) і виконано `gh auth login`. **Секрет** |
+| `githubRepos` | [] | які репозиторії показувати: `["власник/репо"]`; порожньо — ваші нещодавно оновлені, у яких є збірки |
+| `githubMax` | 4 | скільки рядків зі збірками |
+| `githubMinutes` | 5 (мінімум 2) | як часто оновлювати; поки йде збірка — щохвилини |
+| `githubToast` | true | сповіщення, коли збірка не вдалась |
+| `ghPath` | — | шлях до `gh.exe`, якщо його немає в PATH |
 
 ### Телефони й телевізор
 | Ключ | Типово | Що робить |
@@ -247,6 +260,7 @@
 | Запис екрана | `ffmpeg.exe` не в PATH (після `winget` перезапустіть віджет) |
 | Телефон | немає `adb.exe`, або телефон вимкнений/не в мережі, або не пройдено `adb pair` |
 | Телевізор | не задано `tvIp`, або ТВ вимкнений |
+| GitHub | типово вимкнена; потрібен `gh auth login` або `githubToken` |
 | arXiv | немає ключа `arxiv` у `config.json` |
 | Курс НБУ | порожній список `rates` |
 | Світло | не задано `lightQueue`/`lightRegion` |

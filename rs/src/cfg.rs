@@ -85,7 +85,7 @@ impl Cfg {
         match self.v.get("show").and_then(|s| s.get(name)) {
             Some(Value::Bool(b)) => *b,
             Some(Value::Number(n)) => n.as_f64().unwrap_or(1.0) != 0.0,
-            _ => true,
+            _ => name != "github", // потребує входу в GitHub, тож лише за бажанням
         }
     }
     pub fn width(&self) -> f32 {
