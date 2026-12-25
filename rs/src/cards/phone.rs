@@ -55,6 +55,64 @@ struct Job {
     scanned: bool, // перебрали всі, adb не знайшли
 }
 
+/// Які з портів відкриті. Усі з'єднання починає й чекає один потік (неблокуючі сокети + WSAPoll): потік на кожен порт коштував десятки секунд процесора
+fn open_ports(h: &str, ports: std::ops::RangeInclusive<u16>, ms: u64) -> Vec<u16> {
+    use windows::Win32::Networking::WinSock::*;
+    let Ok(ip) = h.parse::<Ipv4Addr>() else { return vec![] };
+    let mut open = Vec::new();
+    unsafe {
+        let mut wd = WSADATA::default();
+        if WSAStartup(0x0202, &mut wd) != 0 {
+            return open;
+        }
+        let mut wait: Vec<(WSAPOLLFD, u16)> = Vec::new();
+        for pt in ports {
+            let Ok(s) = socket(AF_INET.0 as i32, SOCK_STREAM, IPPROTO_TCP.0) else { continue };
+            let mut on = 1u32;
+            let sa = SOCKADDR_IN { sin_family: AF_INET, sin_port: pt.to_be(), sin_addr: IN_ADDR { S_un: IN_ADDR_0 { S_addr: u32::from_ne_bytes(ip.octets()) } }, ..Default::default() };
+            if ioctlsocket(s, FIONBIO, &mut on) != 0 {
+                closesocket(s);
+            } else if connect(s, &sa as *const _ as *const SOCKADDR, std::mem::size_of::<SOCKADDR_IN>() as i32) == 0 {
+                open.push(pt);
+                closesocket(s);
+            } else if WSAGetLastError() == WSAEWOULDBLOCK {
+                wait.push((WSAPOLLFD { fd: s, events: POLLWRNORM, revents: WSAPOLL_EVENT_FLAGS(0) }, pt));
+            } else {
+                closesocket(s);
+            }
+        }
+        let end = Instant::now() + Duration::from_millis(ms);
+        while !wait.is_empty() {
+            let left = end.saturating_duration_since(Instant::now()).as_millis() as i32;
+            let mut fds: Vec<WSAPOLLFD> = wait.iter().map(|w| w.0).collect();
+            if left == 0 || WSAPoll(fds.as_mut_ptr(), fds.len() as u32, left) <= 0 {
+                break;
+            }
+            let mut i = 0;
+            wait.retain(|(f, pt)| {
+                let r = fds[i].revents.0;
+                i += 1;
+                if r == 0 {
+                    return true;
+                }
+                if r & (POLLERR.0 | POLLHUP.0 | POLLNVAL.0) == 0 {
+                    open.push(*pt);
+                }
+                closesocket(f.fd);
+                false
+            });
+            // відмови приходять урозсип: не прокидатися на кожну окремо
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        for (f, _) in wait {
+            closesocket(f.fd);
+        }
+        WSACleanup();
+    }
+    open.sort_unstable();
+    open
+}
+
 fn test_port(h: &str, pt: u16, ms: u64) -> bool {
     h.parse::<Ipv4Addr>().ok().map_or(false, |ip| TcpStream::connect_timeout(&SocketAddr::new(ip.into(), pt), Duration::from_millis(ms)).is_ok())
 }
@@ -356,13 +414,7 @@ impl Job {
                 let mut sp = 30000u32;
                 while sp < 65536 {
                     let en = (sp + 399).min(65535);
-                    let hs: Vec<_> = (sp..=en)
-                        .map(|pt| {
-                            let x = x.clone();
-                            std::thread::Builder::new().stack_size(64 * 1024).spawn(move || if test_port(&x, pt as u16, 500) { Some(pt) } else { None }).ok()
-                        })
-                        .collect();
-                    let found: Vec<u32> = hs.into_iter().flatten().filter_map(|h| h.join().ok().flatten()).collect();
+                    let found = open_ports(&x, sp as u16..=en as u16, 500);
                     for pt in found {
                         self.adb(&["connect", &format!("{x}:{pt}")]);
                         devs = self.get_dev();
@@ -712,5 +764,43 @@ impl Card for Phone {
             x += bw[i];
         }
         total
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_open_ports() {
+        let l: Vec<_> = (0..3).map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap()).collect();
+        let mut want: Vec<u16> = l.iter().map(|l| l.local_addr().unwrap().port()).collect();
+        want.sort_unstable();
+        for p in &want {
+            let got = open_ports("127.0.0.1", p.saturating_sub(150)..=p.saturating_add(150), 500);
+            assert!(got.contains(p), "{p} не знайдено серед {got:?}");
+            for g in got {
+                assert!(test_port("127.0.0.1", g, 500), "{g} закритий");
+            }
+        }
+        assert!(open_ports("не адреса", 1..=5, 100).is_empty());
+    }
+
+    /// Ручний замір повного перебору: SCAN_IP=192.168.x.y [SCAN_PORTS=1-400] cargo test scan_cost -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn scan_cost() {
+        use windows::Win32::{Foundation::FILETIME, System::Threading::*};
+        let ip = std::env::var("SCAN_IP").unwrap();
+        let range = std::env::var("SCAN_PORTS").unwrap_or("30000-65535".into());
+        let (from, to) = range.split_once('-').map(|(a, b)| (a.parse::<u32>().unwrap(), b.parse::<u32>().unwrap())).unwrap();
+        let cpu = || unsafe {
+            let (mut a, mut b, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+            GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut k, &mut u).unwrap();
+            (k.dwLowDateTime as f64 + u.dwLowDateTime as f64) / 1e7
+        };
+        let (c, t) = (cpu(), Instant::now());
+        let found: Vec<u16> = (from..to + 1).step_by(400).flat_map(|p| open_ports(&ip, p as u16..=(p + 399).min(to) as u16, 500)).collect();
+        println!("{ip}: {found:?}, {:.1} с, процесор {:.2} с", t.elapsed().as_secs_f64(), cpu() - c);
     }
 }
