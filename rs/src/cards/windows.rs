@@ -396,17 +396,25 @@ impl Windows {
             Ok(String::new())
         });
     }
-    /// Картку закрито іншим вікном: знімки не потрібні
-    fn covered(&self, env: &Env) -> bool {
-        if env.cfg.b("mirror", false) {
-            return false;
-        }
+    /// Картку закрито іншими вікнами на всіх моніторах (дзеркала - окремі вікна з тією самою картинкою): знімки не потрібні
+    fn covered(&self) -> bool {
         unsafe {
-            let mut r = RECT::default();
-            if GetWindowRect(hwnd(env.wake), &mut r).is_err() {
-                return false;
+            let mut prev = None;
+            let mut any = false;
+            while let Ok(h) = FindWindowExW(None, prev, windows::core::w!("DesktopWidgetRs"), PCWSTR::null()) {
+                prev = Some(h);
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                let mut r = RECT::default();
+                if pid != std::process::id() || !IsWindowVisible(h).as_bool() || GetWindowRect(h, &mut r).is_err() {
+                    continue;
+                }
+                any = true;
+                if WindowFromPoint(POINT { x: r.left + self.center.0 as i32, y: r.top + self.center.1 as i32 }) == h {
+                    return false;
+                }
             }
-            WindowFromPoint(POINT { x: r.left + self.center.0 as i32, y: r.top + self.center.1 as i32 }).0 as isize != env.wake
+            any // вікон верхнього рівня немає (pinToDesktop): перевірити нічим, знімаємо
         }
     }
     fn shoot(&mut self, env: &Env) {
@@ -475,7 +483,7 @@ impl Card for Windows {
             let every = env.cfg.f("windowsPreviewSeconds", 2.0).max(1.0);
             // тік раз на секунду: невеликий запас, щоб не пропускати через секунду
             let due = self.shot_at.map_or(true, |(h, t)| h != self.cur || t.elapsed().as_secs_f64() >= every - 0.2);
-            if due && !self.covered(env) {
+            if due && !self.covered() {
                 self.shoot(env);
             }
         }
