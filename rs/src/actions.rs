@@ -14,6 +14,11 @@ pub fn bottom_anchor(key: &str) -> bool {
     matches!(key, "weather" | "calendar" | "drives")
 }
 
+/// «×» унизу праворуч (лівіше значків дій): у цих карток у верхніх кутах стрілки ‹ ›
+pub fn hide_bottom(key: &str) -> bool {
+    matches!(key, "calendar" | "windows")
+}
+
 fn subst(s: &str, env: &Env) -> String {
     s.replace("{lat}", &env.cfg.f("lat", 50.4501).to_string()).replace("{lon}", &env.cfg.f("lon", 30.5234).to_string()).replace("{city}", &env.cfg.s("city", "Київ"))
 }

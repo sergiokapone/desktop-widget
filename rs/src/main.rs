@@ -579,11 +579,13 @@ impl App {
                 self.cv.text(&tt, &ac.tip, tx + 7.0, ty + (20.0 - self.cv.line_h(&tt)) / 2.0, tw);
             }
         }
-        // «×» у лівому верхньому куті: сховати картку (повернути можна кнопкою «Скасувати» або в меню)
+        // «×»: сховати картку (повернути можна кнопкою «Скасувати» або в меню); у лівому верхньому куті, а де там стрілка - унизу праворуч
         if can_hide {
-            let (hx, hy, hd) = (px + 5.0, py + 5.0, 16.0f32);
+            let hd = 16.0f32;
+            let low = actions::hide_bottom(&key);
+            let (hx, hy) = if low { (px + pw - 5.0 - hd - acts.len() as f32 * (d + 3.0), py + ph - 6.0 - hd) } else { (px + 5.0, py + 5.0) };
             let hov = self.cv.hov(9100);
-            if hov {
+            if hov || low {
                 self.cv.circle(hx + hd / 2.0, hy + hd / 2.0, hd / 2.0, fade(hex(if light { "#F2FFFFFF" } else { "#E6101923" }), 1.0));
             }
             let col = match (light, hov) {
@@ -603,7 +605,7 @@ impl App {
                 let tip = "Сховати картку";
                 let tw = self.cv.width(&tt, tip) + 14.0;
                 let tx = hx.clamp(2.0, (lw - tw - 2.0).max(2.0));
-                let ty = hy + hd + 5.0;
+                let ty = if low { hy - 25.0 } else { hy + hd + 5.0 };
                 self.cv.rect(tx, ty, tw, 20.0, 6.0, hex(if light { "#F2FFFFFF" } else { "#F0101923" }));
                 self.cv.rect_line(tx, ty, tw, 20.0, 6.0, hex(if light { "#30000000" } else { "#40FFFFFF" }), 1.0);
                 self.cv.text(&tt, tip, tx + 7.0, ty + (20.0 - self.cv.line_h(&tt)) / 2.0, tw);

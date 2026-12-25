@@ -585,7 +585,7 @@ impl Card for Windows {
                 cv.rect_line(0.0, head, w, body, 4.0, hex("#7FB4E8"), 1.0);
             }
             draw_icon(cv, icon(win.h), &win.title, 0.0, fy, 12.0);
-            cv.text(&foot_t, &win.title, 16.0, fy, w - 16.0);
+            cv.text(&foot_t, &win.title, 16.0, fy, w - 32.0); // праворуч місце для «×»
             cv.hit(0.0, head, w, body + foot, id);
         } else {
             let cw = w / COLS as f32;
@@ -614,7 +614,7 @@ impl Card for Windows {
                 cv.hit(x, y, cw, ch, id);
             }
             if let Some(t) = caption {
-                cv.text(&foot_t.clone().center(), t, 0.0, fy, w);
+                cv.text(&foot_t.clone().center(), t, 16.0, fy, w - 32.0);
             }
         }
         total
