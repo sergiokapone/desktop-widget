@@ -222,6 +222,7 @@ pub fn card_name(k: &str) -> String {
         "tv" => "Телевізор",
         "timer" => "Таймер",
         "rec" => "Запис екрана",
+        "windows" => "Вікна",
         "phone" => return if k == "phone" { "Телефон".to_string() } else { format!("Телефон {}", &k[5..]) },
         _ => return k.to_string(),
     }
@@ -263,6 +264,17 @@ fn rec_icon() -> Option<tiny_skia::Pixmap> {
     Some(pm)
 }
 
+fn win_icon() -> Option<tiny_skia::Pixmap> {
+    use tiny_skia::*;
+    let mut pm = Pixmap::new(64, 64)?;
+    let mut p = Paint::default();
+    for (x, y, w, h, c) in [(4.0, 8.0, 56.0, 48.0, (0x55, 0x6B, 0x82)), (8.0, 20.0, 48.0, 32.0, (0xF2, 0xF6, 0xFA)), (8.0, 12.0, 48.0, 8.0, (0x2B, 0x7F, 0xD8))] {
+        p.set_color_rgba8(c.0, c.1, c.2, 255);
+        pm.fill_rect(Rect::from_xywh(x, y, w, h)?, &p, Transform::identity(), None);
+    }
+    Some(pm)
+}
+
 thread_local! {
     static ICONS: RefCell<HashMap<String, Option<HBITMAP>>> = RefCell::new(HashMap::new());
 }
@@ -293,6 +305,7 @@ fn emoji_of(k: &str) -> Option<&'static str> {
         "tv" => "1f4fa",
         "timer" => "23f1",
         "rec" => "rec",
+        "windows" => "win",
         _ => return None,
     })
 }
@@ -335,6 +348,7 @@ fn menu_bitmap(dir: &std::path::Path, key: &str) -> Option<HBITMAP> {
             let pm = match std::fs::read(dir.join(format!("{code}.png"))).ok().or_else(|| embedded_icon(code).map(|b| b.to_vec())).and_then(|png| tiny_skia::Pixmap::decode_png(&png).ok()) {
                 Some(p) => p,
                 None if code == "rec" => rec_icon()?,
+                None if code == "win" => win_icon()?,
                 None => stopwatch_icon()?,
             };
             let (sw, sh) = (pm.width() as usize, pm.height() as usize);
@@ -396,6 +410,7 @@ pub struct MenuState {
     pub drives_show: String,
     pub led_mode: String,
     pub light_sound: String, // lightSound: off | beep | voice | файл .wav
+    pub win_preview: bool,   // windowsView: icons | preview
     pub auto_update: bool,
     pub layouts: Vec<(String, bool)>, // збережені розташування і чи воно зараз діє
     pub update: Option<String>, // версія, яка чекає встановлення
@@ -426,6 +441,7 @@ pub const ID_HELP: usize = 15;
 pub const ID_AUTOUPD: usize = 16;
 pub const ID_LAY_SAVE: usize = 17;
 pub const ID_LSND: usize = 220; // 220 вимкнено, 221 гудок, 222 голос
+pub const ID_WVIEW: usize = 230; // 230 значки, 231 перегляд
 pub const ID_LAY: usize = 800; // + індекс: перейти на збережене розташування
 pub const ID_LAY_DEL: usize = 850; // + індекс: видалити
 pub const HELP_URL: &str = "https://github.com/sergiokapone/desktop-widget/blob/main/HELP.md";
@@ -672,6 +688,10 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         let lt = CreatePopupMenu().unwrap();
         sub(lt, ls, "Звук перед відключенням");
         sub(cm, lt, "Світло");
+        let wv = CreatePopupMenu().unwrap();
+        add(wv, ID_WVIEW, "Значки", !st.win_preview);
+        add(wv, ID_WVIEW + 1, "Одне вікно на всю картку", st.win_preview);
+        sub(cm, wv, "Вікна");
         sub(m, cm, "Налаштування карток");
         add(m, ID_LOCK, "Заблокувати позицію", st.locked);
         add(m, ID_AUTOSTART, "Автозапуск з Windows", autostart_on());

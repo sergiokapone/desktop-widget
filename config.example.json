@@ -49,6 +49,7 @@
     "tv": true,
     "timer": true,
     "rec": true,
+    "windows": true,
     "lostfilm": true,
     "arxiv": true
   },

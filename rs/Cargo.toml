@@ -1,6 +1,6 @@
 [package]
 name = "desktop-widget"
-version = "0.4.14"
+version = "0.4.15"
 edition = "2021"
 
 [dependencies]
@@ -25,6 +25,9 @@ features = [
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
+  "Win32_Graphics_Dwm",
+  "Win32_Storage_Xps",
+  "Win32_Storage_EnhancedStorage",
   "Win32_System_LibraryLoader",
   "Win32_System_Diagnostics_Debug",
   "Win32_System_Diagnostics_ToolHelp",

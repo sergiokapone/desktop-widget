@@ -22,6 +22,7 @@ pub mod space;
 pub mod timer;
 pub mod tv;
 pub mod weather;
+pub mod windows;
 
 use crate::card::*;
 
@@ -52,5 +53,6 @@ pub fn build(env: &Env) -> Vec<Box<dyn Card>> {
     v.extend(tv::build(env));
     v.push(Box::new(timer::Timer::new()));
     v.push(Box::new(rec::Rec::new(env)));
+    v.push(Box::new(windows::Windows::new()));
     v
 }
