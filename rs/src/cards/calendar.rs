@@ -1,7 +1,7 @@
 // Календар місяця: заголовок з ‹ ›, сітка 7x7, сьогодні виділено; колесо й кліки гортають місяці.
 // Крапка під числом - того дня є події; унизу найближча подія (сьогодні чи завтра), якщо картку «Дата й події» приховано.
-// При наведенні - сьогоднішня дата й усі події на eventsDays днів.
-use crate::agenda::{day_label, hm, past, soon};
+// При наведенні поруч з'являється картка «Дата й події» такого самого розміру.
+use crate::agenda::day_label;
 use crate::card::*;
 use crate::gfx::*;
 use chrono::{Datelike, Duration as CDur, Local, NaiveDate};
@@ -144,55 +144,11 @@ impl Card for Calendar {
         }
         total
     }
-    /// Сьогоднішнє число з днем тижня, усі події дня (минулі - тьмяні), далі найближчі дні
+    fn details_twin(&self) -> bool {
+        true
+    }
+    /// Вигляд картки «Дата й події»; подій - скільки влізе у висоту календаря
     fn details(&self, cv: &mut Cv, w: f32, env: &Env) -> f32 {
-        const MAX: usize = 14;
-        let now = env.now;
-        let today = now.date_naive();
-        let num_t = T::new(34.0).light().c("#7FB4E8");
-        let big = T::new(14.0).semi().c("#F2F5F8");
-        let sub = T::new(10.0).c("#9FB6CC");
-        let day_t = T::new(10.0).semi().c("#7FB4E8");
-        let ev_t = T::new(10.5).c("#E6EDF3").wrap();
-        let n = now.day().to_string();
-        let nx = cv.width(&num_t, &n) + 10.0;
-        let head_h = cv.line_h(&num_t);
-        let y0 = (head_h - cv.line_h(&big) - cv.line_h(&sub)) / 2.0;
-        cv.text(&num_t, &n, 0.0, 0.0, w);
-        cv.text(&big, &cap(DAYS[weekday_idx(&now)]), nx, y0, w - nx);
-        cv.text(&sub, &format!("{} {}", month_name(now.month()), now.year()), nx, y0 + cv.line_h(&big), w - nx);
-        cv.rect(0.0, head_h + 2.0, w, 1.0, 0.0, hex("#30FFFFFF"));
-        let mut y = head_h + 7.0;
-        let list = &env.agenda.list;
-        if list.first().map_or(true, |e| e.date != today) {
-            cv.text(&sub, "Сьогодні подій немає", 0.0, y, w);
-            y += cv.line_h(&sub) + 2.0;
-        }
-        let mut day = today;
-        let tx = 52.0; // колонка часу
-        for e in list.iter().take(MAX) {
-            if e.date != day {
-                day = e.date;
-                let wd = DAYS[day.weekday().num_days_from_sunday() as usize];
-                let pre = if day == today + CDur::days(1) { "Завтра, ".to_string() + wd } else { cap(wd) };
-                y += 4.0;
-                cv.text(&day_t, &format!("{pre}, {} {}", day.day(), MONTHS_GEN[day.month0() as usize]), 0.0, y, w);
-                y += cv.line_h(&day_t) + 1.0;
-            }
-            let near = soon(e, &now);
-            let tm_t = T::new(10.0).semi().c(if near.is_some() { WARN } else { "#9FB6CC" });
-            let op = if past(e, &now, 0) { 0.5 } else { 1.0 };
-            let tm = near.or(e.time.map(hm)).unwrap_or_else(|| "•".into());
-            cv.text(&tm_t.op(op), &tm, 0.0, y + 0.5, tx);
-            let et = ev_t.clone().op(op);
-            let h = cv.measure(&et, &e.text, w - tx).1;
-            cv.text(&et, &e.text, tx, y, w - tx);
-            y += h + 2.0;
-        }
-        if list.len() > MAX {
-            cv.text(&sub.clone().right(), &format!("ще {}", list.len() - MAX), 0.0, y, w);
-            y += cv.line_h(&sub);
-        }
-        y
+        super::date::draw(cv, w, env, None)
     }
 }

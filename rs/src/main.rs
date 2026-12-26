@@ -560,12 +560,14 @@ impl App {
         }
         let Some(card) = self.placed.iter().find(|p| p.idx == idx).map(|p| (p.x, p.y, p.w, p.h)) else { return };
         let (lw, lh) = (self.wpx as f32 / self.cv.s, self.hpx as f32 / self.cv.s);
-        let pad = 10.0f32;
+        let twin = !help && self.cards[idx].details_twin();
+        let pad = if twin { 0.0f32 } else { 10.0 };
         let tt = T::new(10.0).wrap().c("#DDE7F0");
         let txt = if help { tips::for_card(&self.cards[idx].key(), &self.env) } else { None };
         let maxw = (lw - 6.0).min(if help { 250.0 } else if self.env.horiz { 480.0 } else { 304.0 });
         let (iw, ih) = match &txt {
             Some(t) => self.cv.measure(&tt, t, maxw - 2.0 * pad),
+            None if twin => (card.2, card.3 + 2.0),
             None => {
                 self.cv.dry = true;
                 let h = self.cards[idx].details(&mut self.cv, maxw - 2.0 * pad, &self.env);
@@ -577,7 +579,7 @@ impl App {
             return;
         }
         let (bw, bh) = (iw + 2.0 * pad, ih + 2.0 * pad - 2.0);
-        let (x, y) = panel::place(card, (bw, bh), (lw, lh));
+        let (x, y) = if twin { panel::twin(card, (lw, lh)) } else { panel::place(card, (bw, bh), (lw, lh)) };
         // поява: змішуємо готову панель із тим, що було під нею
         let under = if a < 1.0 { Some(self.cv.pm.data().to_vec()) } else { None };
         self.cv.ox = 0.0;
@@ -587,17 +589,21 @@ impl App {
         self.panel_rc = Some((x, y, bw, bh));
         // рамка картки, до якої належить панель
         self.cv.rect_line(card.0, card.1, card.2, card.3, 10.0, hex(if light { "#991767C2" } else { "#8C7CC4FF" }), 1.5);
-        self.cv.rect(x, y, bw, bh, 9.0, hex(if light { "#FAFFFFFF" } else { "#F7101923" }));
-        self.cv.rect_line(x, y, bw, bh, 9.0, hex(if light { "#38000000" } else { "#48FFFFFF" }), 1.0);
-        self.cv.light = light;
+        if !twin {
+            self.cv.rect(x, y, bw, bh, 9.0, hex(if light { "#FAFFFFFF" } else { "#F7101923" }));
+            self.cv.rect_line(x, y, bw, bh, 9.0, hex(if light { "#38000000" } else { "#48FFFFFF" }), 1.0);
+        }
+        self.cv.light = light && !twin; // картка дати має власні кольори в обох темах
         self.cv.ox = x + pad;
-        self.cv.oy = y + pad - 2.0;
+        self.cv.oy = if twin { y } else { y + pad - 2.0 };
         match &txt {
             Some(t) => {
                 self.cv.text(&tt, t, 0.0, 0.0, iw + 0.5);
             }
             None => {
+                self.cv.fill_h = if twin { bh } else { 0.0 };
                 self.cards[idx].details(&mut self.cv, iw, &self.env);
+                self.cv.fill_h = 0.0;
             }
         }
         if let Some(u) = under {

@@ -30,9 +30,26 @@ pub fn place(card: Rc, (bw, bh): (f32, f32), (lw, lh): (f32, f32)) -> (f32, f32)
     best
 }
 
+/// Панель розміром із саму картку, на місці сусідньої: ліворуч, праворуч, під нею або над нею; якщо ніде не влазить - як place
+pub fn twin(card: Rc, (lw, lh): (f32, f32)) -> (f32, f32) {
+    let (x, y, w, h) = card;
+    let gap = 8.0; // як між колонками
+    let all = [(x - w - gap, y), (x + w + gap, y), (x, y + h + gap), (x, y - h - gap)];
+    let fits = |p: &(f32, f32)| p.0 >= -0.5 && p.1 >= -0.5 && p.0 + w <= lw + 0.5 && p.1 + h <= lh + 0.5;
+    all.into_iter().find(fits).unwrap_or_else(|| place(card, (w, h), (lw, lh)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn twin_takes_neighbour_place() {
+        assert_eq!(twin((158.0, 300.0, 150.0, 170.0), (308.0, 900.0)), (0.0, 300.0));
+        assert_eq!(twin((0.0, 300.0, 150.0, 170.0), (308.0, 900.0)), (158.0, 300.0));
+        assert_eq!(twin((0.0, 300.0, 150.0, 170.0), (150.0, 900.0)), (0.0, 478.0));
+        assert_eq!(twin((0.0, 700.0, 150.0, 170.0), (150.0, 900.0)), (0.0, 522.0));
+    }
 
     #[test]
     fn keeps_card_open() {

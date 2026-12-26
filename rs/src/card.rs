@@ -169,6 +169,10 @@ pub trait Card {
     fn details(&self, _cv: &mut Cv, _w: f32, _env: &Env) -> f32 {
         0.0
     }
+    /// Панель подробиць - наче сусідня картка: того самого розміру, упритул збоку, без власного фону й рамки (висота - у cv.fill_h)
+    fn details_twin(&self) -> bool {
+        false
+    }
     fn tick(&mut self, _env: &mut Env) {}
     /// «Оновити все»: наступне опитування - негайно
     fn refresh(&mut self) {}
