@@ -10,6 +10,7 @@ mod cfg;
 mod events;
 mod gfx;
 mod shell;
+mod panel;
 mod tips;
 mod layouts;
 mod update;
@@ -61,6 +62,10 @@ struct Peek {
     last_active: Instant,
     fg: isize, // вікно, що було активним на момент підйому
 }
+
+/// Значок довідки «?»: номер для наведення й розмір
+const HELP_HIT: i32 = 9102;
+const HELP_D: f32 = 16.0;
 
 #[allow(dead_code)]
 struct Drag {
@@ -134,7 +139,10 @@ struct App {
     slider_drag: Option<(usize, i32, i32, f32, f32)>, // (картка, lo_id, hi_id, x0_px, x1_px)
     desk_up: bool,
     pinned: bool,
-    tip_xy: (f32, f32),                   // де був курсор, коли він зайшов на картку (логічні px) - для підказки
+    panel_rc: Option<panel::Rc>,          // де зараз намальовано панель подробиць
+    panel_gone: Option<(panel::Rc, Instant)>, // де вона щойно зникла: клік туди призначався панелі, а не картці під нею
+    demo: Option<String>,                 // --hover=картка[?]: для знімків, вдає курсор на картці (? - на значку довідки)
+    help_at: Option<(usize, bool, bool)>, // картка і кут значка «?»: (праворуч, унизу)
     card_hover: Option<(usize, Instant)>, // картка під курсором і з якого моменту (для значків дій)
     act_down: Option<(usize, i32)>,
     peek: Option<Peek>,                  // віджет тимчасово піднято кліком по іконці в треї
@@ -454,65 +462,152 @@ impl App {
         }
     }
 
-    /// Підказка до картки: з'являється, коли курсор постояв над карткою (tipDelayMs), не заважає значкам дій
-    fn draw_tip(&mut self, light: bool) {
-        let Some((idx, t0)) = self.card_hover else { return };
-        if !self.env.cfg.b("tooltips", true) || self.edit || self.bar_open || self.cdrag.is_some() || self.drag.is_some() {
+    /// Чи можна зараз показувати накладки над карткою під курсором
+    fn overlay_ok(&self) -> bool {
+        !self.edit && !self.bar_open && self.cdrag.is_none() && self.drag.is_none() && self.slider_drag.is_none()
+    }
+
+    /// Куди поставити «?»: кут картки, який не зайнятий значками дій і де вміст найменше відрізняється від чистого тла.
+    /// Викликати одразу після малювання карток, до накладок; вибір тримається, поки курсор на картці
+    fn pick_help(&mut self) {
+        let Some((idx, _)) = self.card_hover.filter(|_| self.env.cfg.b("cardHelp", true)) else {
+            self.help_at = None;
+            return;
+        };
+        if self.help_at.map_or(false, |h| h.0 == idx) {
             return;
         }
-        if self.hover.map_or(false, |(_, id)| id >= 9000) || self.undo.is_some() {
-            return;
-        }
-        let delay = self.env.cfg.i("tipDelayMs", 900) as f32;
-        let a = ((t0.elapsed().as_millis() as f32 - delay) / 150.0).clamp(0.0, 1.0);
-        if a <= 0.0 {
-            return;
-        }
+        self.help_at = None;
+        let Some(p) = self.placed.iter().find(|p| p.idx == idx) else { return };
         let key = self.cards[idx].key();
-        let Some(txt) = tips::for_card(&key, &self.env) else { return };
-        let lw = self.wpx as f32 / self.cv.s;
-        let lh = self.hpx as f32 / self.cv.s;
+        if tips::for_card(&key, &self.env).is_none() {
+            return;
+        }
+        let act = !actions::for_card(&key, &self.env).is_empty();
+        let hide = self.env.cfg.b("cardActions", true);
+        let (ab, hb) = (actions::bottom_anchor(&key), actions::hide_bottom(&key));
+        let (d, m) = (HELP_D, 5.0);
+        let (l, r, t, b) = (p.x + m, p.x + p.w - m - d, p.y + m, p.y + p.h - m - d);
+        // (праворуч, унизу, зайнято): ліворуч унизу, праворуч унизу, ліворуч угорі, праворуч угорі (там ще й панель кнопок віджета)
+        let all = [(false, true, false), (true, true, (act && ab) || (hide && hb)), (false, false, hide && !hb), (true, false, (act && !ab) || p.y < 30.0)];
+        let (s, wpx) = (self.cv.s, self.cv.pm.width() as usize);
+        let (cur, base) = (self.cv.pm.data(), &self.base);
+        let mut best: Option<(usize, bool, bool)> = None;
+        for (right, low, _) in all.iter().filter(|c| !c.2) {
+            let (x, y) = (if *right { r } else { l }, if *low { b } else { t });
+            let (x0, x1) = ((x * s).max(0.0) as usize, (((x + d) * s) as usize).min(wpx));
+            let mut diff = 0;
+            for row in (y * s).max(0.0) as usize..((y + d) * s) as usize {
+                let (a, b) = ((row * wpx + x0) * 4, (row * wpx + x1) * 4);
+                if a < b && b <= cur.len() && b <= base.len() {
+                    diff += cur[a..b].chunks_exact(4).zip(base[a..b].chunks_exact(4)).filter(|(p, q)| p != q).count();
+                }
+            }
+            if best.map_or(true, |b| diff < b.0) {
+                best = Some((diff, *right, *low));
+            }
+        }
+        self.help_at = best.map(|(_, right, low)| (idx, right, low));
+    }
+
+    /// Значок «?» у вільному куті картки; сама довідка відкривається в панелі, поки курсор на ньому
+    fn draw_help(&mut self, light: bool) {
+        let (Some((idx, t0)), Some((h, right, low))) = (self.card_hover, self.help_at) else { return };
+        let Some(p) = self.placed.iter().find(|p| p.idx == idx) else { return };
+        let (x, y) = (if right { p.x + p.w - 5.0 - HELP_D } else { p.x + 5.0 }, if low { p.y + p.h - 5.0 - HELP_D } else { p.y + 5.0 });
+        let a = ((t0.elapsed().as_millis() as f32 - self.env.cfg.i("actionDelayMs", 350) as f32) / 150.0).clamp(0.0, 1.0);
+        if h != idx || a <= 0.0 || !self.overlay_ok() {
+            return;
+        }
+        let peek_new = self.peek.as_ref().map_or(false, |p| p.born.elapsed().as_millis() < 300);
+        self.cv.ox = 0.0;
+        self.cv.oy = 0.0;
+        self.cv.card = idx;
+        self.cv.light = false;
+        let hov = self.cv.hov(HELP_HIT);
+        let fade = |c: &str| -> Col {
+            let mut c = hex(c);
+            c[3] = (c[3] as f32 * a * if hov { 1.0 } else { 0.7 }).round() as u8;
+            c
+        };
+        let (bg, fg, ring) = if light { ("#F2FFFFFF", if hov { "#0F1A24" } else { "#5B6B7B" }, "#40000000") } else { ("#E6101923", if hov { "#FFFFFF" } else { "#B8C7D6" }, "#50FFFFFF") };
+        let r = HELP_D / 2.0;
+        self.cv.circle(x + r, y + r, r, fade(bg));
+        self.cv.circle_line(x + r, y + r, r - 0.5, fade(ring), 1.0);
+        let t = T::new(10.0).semi().rgb(fade(fg)).center();
+        let th = self.cv.line_h(&t);
+        self.cv.text(&t, "?", x, y + (HELP_D - th) / 2.0, HELP_D);
+        if a >= 0.6 && !peek_new {
+            self.cv.hit(x - 2.0, y - 2.0, HELP_D + 4.0, HELP_D + 4.0, HELP_HIT);
+        }
+        self.cv.card = 0;
+    }
+
+    /// Панель поверх віджета поруч із карткою: подробиці (розклад світла, графіки курсів, погода по годинах),
+    /// а поки курсор на «?» - довідка. Зникає, щойно курсор залишає картку
+    fn draw_panel(&mut self, light: bool) {
+        self.panel_rc = None;
+        let Some((idx, t0)) = self.card_hover else { return };
+        if !self.overlay_ok() || self.undo.is_some() {
+            return;
+        }
+        let help = self.hover == Some((idx, HELP_HIT));
+        let a = if help { 1.0 } else { ((t0.elapsed().as_millis() as f32 - self.env.cfg.i("detailsDelayMs", 600) as f32) / 150.0).clamp(0.0, 1.0) };
+        if a <= 0.0 || (!help && !self.env.cfg.b("cardDetails", true)) {
+            return;
+        }
+        let Some(card) = self.placed.iter().find(|p| p.idx == idx).map(|p| (p.x, p.y, p.w, p.h)) else { return };
+        let (lw, lh) = (self.wpx as f32 / self.cv.s, self.hpx as f32 / self.cv.s);
+        let pad = 10.0f32;
+        let tt = T::new(10.0).wrap().c("#DDE7F0");
+        let txt = if help { tips::for_card(&self.cards[idx].key(), &self.env) } else { None };
+        let maxw = (lw - 6.0).min(if help { 250.0 } else if self.env.horiz { 480.0 } else { 304.0 });
+        let (iw, ih) = match &txt {
+            Some(t) => self.cv.measure(&tt, t, maxw - 2.0 * pad),
+            None => {
+                self.cv.dry = true;
+                let h = self.cards[idx].details(&mut self.cv, maxw - 2.0 * pad, &self.env);
+                self.cv.dry = false;
+                (maxw - 2.0 * pad, h)
+            }
+        };
+        if ih <= 0.0 {
+            return;
+        }
+        let (bw, bh) = (iw + 2.0 * pad, ih + 2.0 * pad - 2.0);
+        let (x, y) = panel::place(card, (bw, bh), (lw, lh));
+        // поява: змішуємо готову панель із тим, що було під нею
+        let under = if a < 1.0 { Some(self.cv.pm.data().to_vec()) } else { None };
         self.cv.ox = 0.0;
         self.cv.oy = 0.0;
         self.cv.card = usize::MAX;
         self.cv.light = false;
-        let tt = T::new(10.0).wrap().c(if light { "#1B2733" } else { "#DDE7F0" });
-        let maxw = (lw - 12.0).clamp(80.0, 230.0);
-        let (mw, mh) = self.cv.measure(&tt, &txt, maxw - 16.0);
-        let series = self.cards[idx].tip_series();
-        let (srow, slab) = (20.0f32, 34.0f32);
-        let sh = if series.is_empty() { 0.0 } else { series.len() as f32 * srow + 8.0 };
-        let (bw, bh) = ((mw + 16.0).max(if series.is_empty() { 0.0 } else { 190.0f32.min(maxw) }), mh + 12.0 + sh);
-        let (mx, my) = self.tip_xy;
-        let x = (mx - bw / 2.0).clamp(3.0, (lw - bw - 3.0).max(3.0));
-        let y = if my + 18.0 + bh > lh - 3.0 { (my - bh - 8.0).max(3.0) } else { my + 18.0 };
-        let fade = |c: Col| -> Col {
-            let mut c = c;
-            c[3] = (c[3] as f32 * a).round() as u8;
-            c
-        };
-        self.cv.rect(x, y, bw, bh, 7.0, fade(hex(if light { "#F7FFFFFF" } else { "#F2101923" })));
-        self.cv.rect_line(x, y, bw, bh, 7.0, fade(hex(if light { "#38000000" } else { "#48FFFFFF" })), 1.0);
-        self.cv.text(&tt, &txt, x + 8.0, y + 6.0, bw - 16.0);
-        // міні-графіки: кожен ряд масштабується по своєму діапазону; колір - за підсумком періоду (вгору червоно, вниз зелено, як у картці курсу)
-        let lt = T::new(10.0).semi().c(if light { "#44576A" } else { "#9FB6CC" });
-        let pt = T::new(9.0).c(if light { "#44576A" } else { "#9FB6CC" }).right();
-        for (i, (name, v)) in series.iter().enumerate() {
-            let ry = y + 6.0 + mh + 8.0 + i as f32 * srow;
-            let (lo, hi) = v.iter().fold((f64::MAX, f64::MIN), |a, b| (a.0.min(*b), a.1.max(*b)));
-            let rng = (hi - lo).max(1e-9);
-            let (gx, gw, gh) = (x + 8.0 + slab, bw - 16.0 - slab - 38.0, srow - 6.0);
-            let pts: Vec<(f32, f32)> = v.iter().enumerate().map(|(k, a)| (gx + gw * k as f32 / (v.len() - 1) as f32, ry + 1.0 + gh * (1.0 - ((a - lo) / rng) as f32))).collect();
-            let up = v.last() >= v.first();
-            let col = fade(hex(if up { "#E8695A" } else { "#3FAE6E" }));
-            self.cv.text(&lt, name, x + 8.0, ry + (srow - 4.0 - self.cv.line_h(&lt)) / 2.0, slab);
-            self.cv.polyline(&pts, col, 1.4);
-            if let Some(p) = pts.last() {
-                self.cv.circle(p.0, p.1, 2.0, col);
+        self.panel_rc = Some((x, y, bw, bh));
+        // рамка картки, до якої належить панель
+        self.cv.rect_line(card.0, card.1, card.2, card.3, 10.0, hex(if light { "#991767C2" } else { "#8C7CC4FF" }), 1.5);
+        self.cv.rect(x, y, bw, bh, 9.0, hex(if light { "#FAFFFFFF" } else { "#F7101923" }));
+        self.cv.rect_line(x, y, bw, bh, 9.0, hex(if light { "#38000000" } else { "#48FFFFFF" }), 1.0);
+        self.cv.light = light;
+        self.cv.ox = x + pad;
+        self.cv.oy = y + pad - 2.0;
+        match &txt {
+            Some(t) => {
+                self.cv.text(&tt, t, 0.0, 0.0, iw + 0.5);
             }
-            let ch = (v[v.len() - 1] / v[0] - 1.0) * 100.0;
-            self.cv.text(&pt, &format!("{}{}%", if ch >= 0.0 { "+" } else { "" }, num(ch, 1, false)), x + bw - 8.0 - 36.0, ry + (srow - 4.0 - self.cv.line_h(&pt)) / 2.0, 36.0);
+            None => {
+                self.cards[idx].details(&mut self.cv, iw, &self.env);
+            }
         }
+        if let Some(u) = under {
+            for (d, s) in self.cv.pm.data_mut().iter_mut().zip(u) {
+                if *d != s {
+                    *d = (s as f32 + (*d as f32 - s as f32) * a).round() as u8;
+                }
+            }
+        }
+        self.cv.light = false;
+        self.cv.ox = 0.0;
+        self.cv.oy = 0.0;
         self.cv.card = 0;
     }
 
@@ -836,8 +931,10 @@ impl App {
             self.cv.card = 0;
         }
         if part.is_none() {
+            self.pick_help();
+            self.draw_panel(light);
+            self.draw_help(light);
             self.draw_actions(light);
-            self.draw_tip(light);
             self.draw_undo(light);
         }
         // панель кнопок: у спокої лише тонка «ручка» по верхньому краю; розкривається, коли курсор біля верхнього краю справа
@@ -1008,6 +1105,12 @@ impl App {
     }
 
     fn do_tick(&mut self) {
+        if let Some(d) = &self.demo {
+            let k = d.trim_end_matches('?');
+            self.card_hover = (0..self.cards.len()).find(|&i| self.cards[i].key() == k).map(|i| (i, Instant::now() - std::time::Duration::from_secs(5)));
+            self.hover = self.card_hover.filter(|_| d.ends_with('?')).map(|c| (c.0, HELP_HIT));
+        }
+        self.sync_mouse(); // і для щойно доданих моніторів, і після правки config.json
         if self.bye {
             return;
         }
@@ -1243,6 +1346,29 @@ impl App {
         }
     }
 
+    /// clickThrough: вікна віджета прозорі для миші (кліки, колесо й наведення йдуть у те, що під ними).
+    /// На час перетягування карток миша працює завжди
+    fn sync_mouse(&mut self) {
+        let off = self.env.cfg.b("clickThrough", false) && !self.edit || self.demo.is_some();
+        let mut changed = false;
+        for hw in &self.wins {
+            unsafe {
+                let ex = GetWindowLongW(*hw, GWL_EXSTYLE) as u32;
+                let want = if off { ex | WS_EX_TRANSPARENT.0 } else { ex & !WS_EX_TRANSPARENT.0 };
+                if ex != want {
+                    SetWindowLongW(*hw, GWL_EXSTYLE, want as i32);
+                    changed = true;
+                }
+            }
+        }
+        if changed && off && self.demo.is_none() {
+            self.card_hover = None;
+            self.hover = None;
+            self.inside = false;
+            self.bar_open = false;
+        }
+    }
+
     fn save(&mut self) {
         shell::save_cfg(&self.env);
         self.stamp = shell::cfg_stamp(&self.env);
@@ -1345,7 +1471,7 @@ impl App {
             Some(serde_json::Value::String(s)) if s == "removable" || s == "off" => s.clone(),
             _ => "all".to_string(),
         };
-        shell::MenuState { theme: self.env.cfg.s("theme", "auto").to_lowercase(), hover_bar: self.env.cfg.b("hoverBar", true), card_actions: self.env.cfg.b("cardActions", true), tips: self.env.cfg.b("tooltips", true), layouts: layouts::list(&self.env.cfg.v), light_sound: self.env.cfg.s("lightSound", "off").to_lowercase(), win_preview: self.env.cfg.s("windowsView", "icons") == "preview", auto_update: self.env.cfg.b("autoUpdate", false), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led, update: self.upd.as_ref().map(|u| u.0.clone()), far_empty: !self.order.iter().any(|(_, c)| *c as usize >= NCOL - 1) }
+        shell::MenuState { theme: self.env.cfg.s("theme", "auto").to_lowercase(), hover_bar: self.env.cfg.b("hoverBar", true), card_actions: self.env.cfg.b("cardActions", true), no_mouse: self.env.cfg.b("clickThrough", false), details: self.env.cfg.b("cardDetails", true), help: self.env.cfg.b("cardHelp", true), layouts: layouts::list(&self.env.cfg.v), light_sound: self.env.cfg.s("lightSound", "off").to_lowercase(), win_preview: self.env.cfg.s("windowsView", "icons") == "preview", auto_update: self.env.cfg.b("autoUpdate", false), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led, update: self.upd.as_ref().map(|u| u.0.clone()), far_empty: !self.order.iter().any(|(_, c)| *c as usize >= NCOL - 1) }
     }
 
     /// true - віджет закривається
@@ -1366,7 +1492,17 @@ impl App {
                 }
                 self.edit = !self.edit;
                 self.edit_until = Instant::now() + std::time::Duration::from_secs(120);
+                self.sync_mouse();
                 self.cdrag = None;
+            }
+            ID_NOMOUSE => {
+                let v = !self.env.cfg.b("clickThrough", false);
+                self.env.cfg.v["clickThrough"] = serde_json::json!(v);
+                self.save();
+                self.sync_mouse();
+                if v {
+                    self.env.toast.push(("Віджет не реагує на мишу".into(), "Повернути: правий клік по значку в треї › «Реакція на мишу»".into()));
+                }
             }
             ID_LOCK => {
                 let v = !self.env.cfg.b("locked", false);
@@ -1407,9 +1543,10 @@ impl App {
                 self.card_hover = None;
                 self.save();
             }
-            ID_TIPS => {
-                let v = !self.env.cfg.b("tooltips", true);
-                self.env.cfg.v["tooltips"] = serde_json::json!(v);
+            ID_DETAILS | ID_CARDHELP => {
+                let k = if id == ID_DETAILS { "cardDetails" } else { "cardHelp" };
+                let v = !self.env.cfg.b(k, true);
+                self.env.cfg.v[k] = serde_json::json!(v);
                 self.card_hover = None;
                 self.save();
             }
@@ -1838,10 +1975,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     app.render(); // fade-in значка дії
                 } else if app.card_hover.map_or(false, |(_, t)| {
                     let ms = t.elapsed().as_millis() as i64;
-                    let d = app.env.cfg.i("tipDelayMs", 900);
-                    app.env.cfg.b("tooltips", true) && ms >= d && ms < d + 220
+                    let d = app.env.cfg.i("detailsDelayMs", 600);
+                    app.env.cfg.b("cardDetails", true) && ms >= d && ms < d + 220
                 }) {
-                    app.render(); // поява підказки
+                    app.render(); // поява панелі подробиць
                 }
                 Some(LRESULT(0))
             }
@@ -1886,10 +2023,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let ch = app.card_at(((lp.0 & 0xFFFF) as i16) as f32, (((lp.0 >> 16) & 0xFFFF) as i16) as f32);
                 let ch_changed = ch != app.card_hover.map(|c| c.0);
                 if ch_changed {
+                    if let Some(rc) = app.panel_rc.take() {
+                        app.panel_gone = Some((rc, Instant::now()));
+                    }
                     app.card_hover = ch.map(|i| (i, Instant::now()));
-                    app.tip_xy = (mx, my);
                 }
-                if h != app.hover || !app.inside || open != app.bar_open || (ch_changed && app.env.cfg.b("cardActions", true)) {
+                if h != app.hover || !app.inside || open != app.bar_open || ch_changed {
                     app.hover = h;
                     app.inside = true;
                     app.bar_open = open;
@@ -1919,6 +2058,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = ((lp.0 & 0xFFFF) as i16 as f32, ((lp.0 >> 16) & 0xFFFF) as i16 as f32);
+                if let Some((r, t)) = app.panel_gone.take() {
+                    let (lx, ly) = (x / app.cv.s.max(0.1), y / app.cv.s.max(0.1));
+                    if t.elapsed().as_millis() < 400 && lx >= r.0 && lx < r.0 + r.2 && ly >= r.1 && ly < r.1 + r.3 {
+                        return Some(LRESULT(0));
+                    }
+                }
                 if app.edit && !matches!(app.hit(lp), Some((usize::MAX, _))) {
                     app.edit_until = Instant::now() + std::time::Duration::from_secs(120);
                     if let Some(i) = app.card_at(x, y) {
@@ -2197,7 +2342,10 @@ fn main() {
             bye: false,
             edit: false,
             edit_until: Instant::now(),
-            tip_xy: (0.0, 0.0),
+            panel_rc: None,
+            panel_gone: None,
+            demo: std::env::args().find_map(|a| a.strip_prefix("--hover=").map(|s| s.to_string())),
+            help_at: None,
             card_hover: None,
             act_down: None,
             undo: None,

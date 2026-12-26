@@ -400,7 +400,9 @@ pub struct MenuState {
     pub theme: String,
     pub hover_bar: bool,
     pub card_actions: bool,
-    pub tips: bool,
+    pub no_mouse: bool, // кліки проходять крізь віджет
+    pub details: bool, // панель подробиць при наведенні
+    pub help: bool,    // значок «?» з довідкою
     pub only_shows: bool,           // повторне меню лише зі списком віджетів (щоб відмітити кілька підряд)
     pub pos: Option<(i32, i32)>,
     pub mons: Vec<(String, bool)>, // підписи моніторів (основний першим) і чи вибраний
@@ -436,7 +438,9 @@ pub const ID_UPDATE_NOW: usize = 12;
 pub const ID_UPDATE_SKIP: usize = 13;
 pub const ID_HOVERBAR: usize = 9;
 pub const ID_ACTIONS: usize = 11;
-pub const ID_TIPS: usize = 14;
+pub const ID_CARDHELP: usize = 14;
+pub const ID_DETAILS: usize = 18;
+pub const ID_NOMOUSE: usize = 19;
 pub const ID_HELP: usize = 15;
 pub const ID_AUTOUPD: usize = 16;
 pub const ID_LAY_SAVE: usize = 17;
@@ -655,9 +659,14 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         add(th, ID_THEME + 1, "Темна", st.theme == "dark");
         add(th, ID_THEME + 2, "Світла", st.theme == "light");
         sub(m, th, "Тема");
-        add(m, ID_HOVERBAR, "Панель кнопок при наведенні", st.hover_bar);
-        add(m, ID_ACTIONS, "Значки дій на картках", st.card_actions);
-        add(m, ID_TIPS, "Підказки на картках", st.tips);
+        let hv = CreatePopupMenu().unwrap();
+        add(hv, ID_DETAILS, "Подробиці (розклад, графіки)", st.details);
+        add(hv, ID_CARDHELP, "Довідка (значок «?»)", st.help);
+        add(hv, ID_ACTIONS, "Значки дій", st.card_actions);
+        add(hv, ID_HOVERBAR, "Панель кнопок угорі", st.hover_bar);
+        sep(hv);
+        add(hv, ID_NOMOUSE, "Не реагувати на мишу зовсім", st.no_mouse);
+        sub(m, hv, "Реакція на мишу");
         if st.mons.len() > 1 {
             let mo = CreatePopupMenu().unwrap();
             add(mo, ID_MON, "Дублювати", st.mirror);

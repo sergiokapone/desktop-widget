@@ -1,7 +1,7 @@
 // Погода (Open-Meteo): поточна, діапазон, подробиці, схід/захід, прогноз на 3 дні. Кеш: last-weather.json
 use crate::card::*;
 use crate::gfx::*;
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, Timelike};
 use serde_json::Value;
 
 pub struct Weather {
@@ -36,6 +36,32 @@ fn compass(deg: f64) -> &'static str {
     ["Пн", "ПнСх", "Сх", "ПдСх", "Пд", "ПдЗх", "Зх", "ПнЗх"][((deg / 45.0).round() as usize) % 8]
 }
 
+struct Hour {
+    at: NaiveDateTime,
+    temp: f64,
+    prob: f64,
+    code: i64,
+    day: bool,
+}
+
+/// Погодинний прогноз від поточної години на добу вперед (25 точок); години - за часом місця прогнозу
+fn hours(j: &Value, utc: NaiveDateTime) -> Vec<Hour> {
+    let now = utc + chrono::Duration::seconds(j["utc_offset_seconds"].as_i64().unwrap_or(0));
+    let h = &j["hourly"];
+    let Some(tm) = h["time"].as_array() else { return vec![] };
+    tm.iter()
+        .enumerate()
+        .filter_map(|(i, t)| {
+            let at = NaiveDateTime::parse_from_str(t.as_str()?, "%Y-%m-%dT%H:%M").ok()?;
+            if at + chrono::Duration::hours(1) <= now {
+                return None;
+            }
+            Some(Hour { at, temp: jv_f(&h["temperature_2m"][i])?, prob: jv_f(&h["precipitation_probability"][i]).unwrap_or(0.0), code: h["weather_code"][i].as_i64().unwrap_or(-1), day: h["is_day"][i].as_i64().unwrap_or(1) != 0 })
+        })
+        .take(25)
+        .collect()
+}
+
 impl Weather {
     pub fn new(env: &Env) -> Weather {
         // кеш власний, а якщо його ще нема - беремо кеш старого віджета, щоб картка не була порожньою до першого завантаження
@@ -67,7 +93,7 @@ impl Card for Weather {
         if self.next.map_or(true, |n| env.now >= n) {
             self.next = Some(env.now + chrono::Duration::seconds((env.cfg.f("weatherMinutes", 5.0).max(1.0) * 60.0) as i64));
             let (la, lo) = (env.cfg.f("lat", 50.4501), env.cfg.f("lon", 30.5234));
-            env.fetch("weather|", &format!("https://api.open-meteo.com/v1/forecast?latitude={la}&longitude={lo}&current=temperature_2m,apparent_temperature,relative_humidity_2m,pressure_msl,weather_code,wind_speed_10m,wind_direction_10m,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset&timezone=auto&forecast_days=6"), vec![]);
+            env.fetch("weather|", &format!("https://api.open-meteo.com/v1/forecast?latitude={la}&longitude={lo}&current=temperature_2m,apparent_temperature,relative_humidity_2m,pressure_msl,weather_code,wind_speed_10m,wind_direction_10m,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset&hourly=temperature_2m,precipitation_probability,weather_code,is_day&timezone=auto&forecast_days=6"), vec![]);
         }
     }
     fn data(&mut self, _sub: &str, res: Result<String, String>, env: &mut Env) {
@@ -88,6 +114,63 @@ impl Card for Weather {
     }
     fn wide(&self, env: &Env) -> bool {
         env.horiz
+    }
+    /// Найближчі 24 години: значки, крива температури й стовпчики ймовірності опадів
+    fn details(&self, cv: &mut Cv, w: f32, env: &Env) -> f32 {
+        let Some(hs) = self.j.as_ref().map(|j| hours(j, env.now.with_timezone(&chrono::Utc).naive_utc())).filter(|h| h.len() >= 6) else { return 0.0 };
+        let pmax = hs.iter().map(|h| h.prob).fold(0.0, f64::max);
+        let (y_ico, y_cur, h_cur) = (19.0f32, 54.0f32, 38.0f32);
+        let y_pr = y_cur + h_cur + 8.0;
+        let h_pr = if pmax > 0.0 { 36.0 } else { 0.0 };
+        let y_ax = y_pr + h_pr;
+        let total = y_ax + 12.0;
+        if cv.dry {
+            return total;
+        }
+        cv.text(&T::new(11.0).semi().c("#F2F5F8"), &format!("Найближчі {} год", hs.len() - 1), 0.0, 0.0, w);
+        let pt = T::new(9.0).c("#7EC3FF").right();
+        cv.text(&pt, &if pmax > 0.0 { format!("опади: до {}%", num(pmax, 0, true)) } else { "без опадів".into() }, 0.0, 2.0, w);
+        let m = 9.0; // поля, щоб крайні підписи не обрізались
+        let step = (w - 2.0 * m) / (hs.len() - 1) as f32;
+        let px = |i: usize| m + i as f32 * step;
+        let (lo, hi) = hs.iter().fold((f64::MAX, f64::MIN), |a, h| (a.0.min(h.temp), a.1.max(h.temp)));
+        let rng = (hi - lo).max(1.0);
+        let py = |t: f64| y_cur + h_cur * (1.0 - ((t - lo) / rng) as f32);
+        let ic = T::new(12.0).sym().center();
+        let tt = T::new(9.0).semi().c("#F2F5F8").center();
+        let ax = T::new(8.5).c("#9FB6CC").center();
+        // північ: межа доби
+        for (i, h) in hs.iter().enumerate().filter(|(i, h)| *i > 0 && h.at.hour() == 0) {
+            let _ = h;
+            cv.rect(px(i), y_cur - 14.0, 1.0, y_ax - y_cur + 14.0, 0.0, hex("#30FFFFFF"));
+        }
+        if lo < 0.0 && hi > 0.0 {
+            cv.rect(m, py(0.0), w - 2.0 * m, 1.0, 0.0, hex("#337EC3FF")); // нуль градусів
+        }
+        let pts: Vec<(f32, f32)> = hs.iter().enumerate().map(|(i, h)| (px(i), py(h.temp))).collect();
+        let mut area = pts.clone();
+        area.push((px(hs.len() - 1), y_cur + h_cur));
+        area.push((px(0), y_cur + h_cur));
+        cv.poly_fill(&area, hex("#22FFB547"));
+        cv.polyline(&pts, hex("#FFB547"), 1.6);
+        if h_pr > 0.0 {
+            for (i, h) in hs.iter().enumerate() {
+                let bh = (h.prob / 100.0) as f32 * (h_pr - 12.0);
+                if bh > 0.0 {
+                    cv.rect(px(i) - step * 0.36, y_ax - bh, step * 0.72, bh, 1.0, hex("#5AAEFF"));
+                }
+            }
+            cv.rect(m, y_ax, w - 2.0 * m, 1.0, 0.0, hex("#22FFFFFF"));
+        }
+        for (i, h) in hs.iter().enumerate().filter(|(_, h)| h.at.hour() % 3 == 0) {
+            let x = px(i);
+            let (g, c, _) = wx_info(h.code, h.day);
+            cv.text(&ic.clone().c(c), g, x - 12.0, y_ico, 24.0);
+            cv.text(&tt, &format!("{}°", h.temp.round() as i64), x - 12.0, py(h.temp) - 14.0, 24.0);
+            cv.circle(x, py(h.temp), 1.8, hex("#FFB547"));
+            cv.text(&ax, &if h.at.hour() == 0 { DAYS_SHORT[h.at.weekday().num_days_from_sunday() as usize].to_string() } else { h.at.hour().to_string() }, x - 12.0, y_ax + 1.0, 24.0);
+        }
+        total
     }
     fn content(&mut self, cv: &mut Cv, w_all: f32, env: &Env) -> f32 {
         let hz = env.horiz;
@@ -183,5 +266,18 @@ impl Card for Weather {
             }
         }
         total
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn next_day_by_hours() {
+        let time: Vec<String> = (0..48).map(|h| format!("2026-12-{}T{:02}:00", 26 + h / 24, h % 24)).collect();
+        let j = serde_json::json!({ "utc_offset_seconds": 7200, "hourly": { "time": time, "temperature_2m": vec![1.5; 48], "precipitation_probability": vec![10; 48], "weather_code": vec![3; 48], "is_day": vec![1; 48] } });
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 26).unwrap().and_hms_opt(9, 40, 0).unwrap();
+        let h = super::hours(&j, now);
+        assert_eq!((h.len(), h[0].at.format("%H:%M").to_string()), (25, "11:00".to_string()));
+        assert!(super::hours(&serde_json::json!({}), now).is_empty());
     }
 }

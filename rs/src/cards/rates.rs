@@ -16,7 +16,7 @@ pub struct Rates {
     rows: Vec<Row>,
     title: String,
     tom_date: String,
-    series: Vec<(String, Vec<f64>)>, // 30 днів для підказки
+    series: Vec<(String, Vec<f64>)>, // 30 днів для панелі подробиць
 }
 
 impl Rates {
@@ -39,13 +39,65 @@ impl Card for Rates {
     fn refresh(&mut self) {
         self.next = None;
     }
-    fn tip_series(&self) -> Vec<(String, Vec<f64>)> {
-        self.series.clone()
+    /// Графіки за 30 днів: кожен у своєму діапазоні, колір за підсумком місяця (вгору червоно, вниз зелено, як у картці)
+    fn details(&self, cv: &mut Cv, w: f32, env: &Env) -> f32 {
+        if self.series.is_empty() {
+            return 0.0;
+        }
+        let (gap, head, row) = (18.0f32, 20.0f32, 40.0f32);
+        let cols = if w >= 430.0 && self.series.len() > 1 { 2 } else { 1 };
+        let total = head + row * self.series.len().div_ceil(cols) as f32 - 6.0;
+        if cv.dry {
+            return total;
+        }
+        cv.text(&T::new(11.0).semi().c("#F2F5F8"), "Курс НБУ за 30 днів", 0.0, 0.0, w);
+        cv.text(&T::new(9.0).c("#9FB6CC").right(), &format!("{} – {}", (env.now - chrono::Duration::days(30)).format("%d.%m"), env.now.format("%d.%m")), 0.0, 2.0, w);
+        let cw = (w - gap * (cols - 1) as f32) / cols as f32;
+        let nm = T::new(10.0).semi().c("#9FB6CC");
+        let vt = T::new(12.5).semi().c("#F2F5F8");
+        let lt = T::new(8.5).c("#9FB6CC").right();
+        for (i, (name, v)) in self.series.iter().enumerate() {
+            let (x, y) = ((i % cols) as f32 * (cw + gap), head + (i / cols) as f32 * row);
+            let (first, last) = (v[0], v[v.len() - 1]);
+            let (lo, hi) = v.iter().fold((f64::MAX, f64::MIN), |a, b| (a.0.min(*b), a.1.max(*b)));
+            let metal = matches!(name.as_str(), "Au" | "Ag" | "Pt" | "Pd");
+            let fm = |r: f64| if metal && r >= 100.0 { group(r) } else { num(r, if metal { 1 } else { 2 }, false) };
+            let ch = (last / first - 1.0) * 100.0;
+            let col = if ch.abs() < 0.05 { "#9FB6CC" } else if ch > 0.0 { "#FF8A7A" } else { "#7FD39A" };
+            cv.text(&nm, name, x, y, 30.0);
+            cv.text(&T::new(9.0).c(col), &format!("{}{}%", if ch >= 0.05 { "+" } else { "" }, num(ch, 1, false)), x + 28.0, y + 1.0, 40.0);
+            cv.text(&vt, &fm(last), x, y + 13.0, 66.0);
+            let (gx, gw, gh) = (x + 72.0, cw - 72.0 - 42.0, row - 12.0);
+            let grid = hex("#22FFFFFF");
+            cv.rect(gx, y + 2.0, gw, 1.0, 0.0, grid);
+            cv.rect(gx, y + 2.0 + gh, gw, 1.0, 0.0, grid);
+            let pts: Vec<(f32, f32)> = v
+                .iter()
+                .enumerate()
+                .map(|(k, a)| {
+                    let t = if hi - lo > 1e-9 { ((a - lo) / (hi - lo)) as f32 } else { 0.5 };
+                    (gx + gw * k as f32 / (v.len() - 1) as f32, y + 2.0 + gh * (1.0 - t))
+                })
+                .collect();
+            let mut area = pts.clone();
+            area.push((gx + gw, y + 2.0 + gh));
+            area.push((gx, y + 2.0 + gh));
+            let mut fill = hex(col);
+            fill[3] = 36;
+            cv.poly_fill(&area, fill);
+            cv.polyline(&pts, hex(col), 1.5);
+            if let Some(p) = pts.last() {
+                cv.circle(p.0, p.1, 2.2, hex(col));
+            }
+            cv.text(&lt, &fm(hi), x + cw - 40.0, y - 3.0, 40.0);
+            cv.text(&lt, &fm(lo), x + cw - 40.0, y + gh - 4.0, 40.0);
+        }
+        total
     }
     fn tick(&mut self, env: &mut Env) {
         if self.next.map_or(true, |n| env.now >= n) {
             self.next = Some(env.now + chrono::Duration::minutes(env.cfg.i("ratesMinutes", 60).max(10)));
-            // ряд за 30 днів для міні-графіка в підказці: окремий запит на кожну валюту (valcode + start/end)
+            // ряд за 30 днів для графіка в панелі подробиць: окремий запит на кожну валюту (valcode + start/end)
             let ccs = env.cfg.strs("rates");
             env.spawn("rates|series", move || {
                 let end = chrono::Local::now().date_naive();
@@ -96,7 +148,7 @@ impl Card for Rates {
     fn data(&mut self, sub: &str, res: Result<String, String>, env: &mut Env) {
         if sub == "series" {
             let Some(o) = res.ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return };
-            self.series = env
+            let series: Vec<(String, Vec<f64>)> = env
                 .cfg
                 .strs("rates")
                 .into_iter()
@@ -112,6 +164,9 @@ impl Card for Rates {
                     (v.len() >= 2).then_some((name, v))
                 })
                 .collect();
+            if !series.is_empty() {
+                self.series = series; // без мережі лишаємо попередні графіки
+            }
             return;
         }
         let Ok(t) = res else {

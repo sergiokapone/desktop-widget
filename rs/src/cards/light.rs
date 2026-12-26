@@ -120,6 +120,102 @@ fn read_channel(html: &str) -> Option<Real> {
     last
 }
 
+/// Відрізки без світла за добу: (з якої півгодини, по яку, стан off або mb)
+fn outages(segs: &[&'static str; 48]) -> Vec<(usize, usize, &'static str)> {
+    let mut out: Vec<(usize, usize, &'static str)> = vec![];
+    for (i, s) in segs.iter().enumerate().filter(|(_, s)| matches!(**s, "off" | "mb")) {
+        match out.last_mut() {
+            Some(l) if l.1 == i && l.2 == *s => l.1 = i + 1,
+            _ => out.push((i, i + 1, s)),
+        }
+    }
+    out
+}
+
+/// Тривалість у півгодинах: «4 год», «2 год 30 хв», «30 хв»
+fn dur(n: usize) -> String {
+    match (n / 2, n % 2) {
+        (0, _) => "30 хв".into(),
+        (h, 0) => format!("{h} год"),
+        (h, _) => format!("{h} год 30 хв"),
+    }
+}
+
+/// Доба в панелі подробиць: заголовок, смуга 0-24, скільки без світла і список відрізків. now - поточна година дробом (None - завтра)
+fn day_block(cv: &mut Cv, x: f32, y: f32, w: f32, title: &str, segs: &[&'static str; 48], now: Option<f32>) -> f32 {
+    let (y_bar, h_bar, row) = (20.0f32, 20.0f32, 17.0f32);
+    let y_sum = y_bar + h_bar + 17.0;
+    let list = outages(segs);
+    let total = y_sum + 16.0 + list.len() as f32 * row;
+    if cv.dry {
+        return total;
+    }
+    cv.text(&T::new(11.0).semi().c("#F2F5F8"), title, x, y, w);
+    let px = |slot: f32| x + w * slot / 48.0;
+    let cut = now.map_or(0.0, |h| h * 2.0);
+    let dim = |s: &str, past: bool| {
+        let mut c = hex(col_of(s));
+        if past {
+            c[3] = (c[3] as f32 * 0.4) as u8;
+        }
+        c
+    };
+    let mut a = 0usize;
+    while a < 48 {
+        let b = (a..48).find(|&k| segs[k] != segs[a]).unwrap_or(48);
+        // відрізок, у якому ми зараз, ділиться на минулу (бляклу) і майбутню частини
+        let mid = cut.clamp(a as f32, b as f32);
+        for (p, q, past) in [(a as f32, mid, true), (mid, b as f32, false)] {
+            if q - p > 0.001 {
+                let (l, r) = (if p == 0.0 { 6.0 } else { 0.0 }, if q == 48.0 { 6.0 } else { 0.0 });
+                cv.rect4(px(p), y + y_bar, px(q) - px(p), h_bar, [l, r, r, l], dim(segs[a], past));
+            }
+        }
+        a = b;
+    }
+    let light = std::mem::replace(&mut cv.light, false); // поділки темні в обох темах
+    for h in 1..24 {
+        cv.rect(px(h as f32 * 2.0) - 0.4, y + y_bar, 0.8, h_bar, 0.0, hex(if h % 6 == 0 { "#70000000" } else { "#28000000" }));
+    }
+    cv.light = light;
+    if now.is_some() {
+        cv.rect(px(cut) - 1.25, y + y_bar - 2.0, 2.5, h_bar + 4.0, 1.25, hex("#FFFFFF"));
+    }
+    let t = T::new(8.5).c("#9FB6CC");
+    for h in (0..=24).step_by(3) {
+        let c = px(h as f32 * 2.0);
+        let y = y + y_bar + h_bar + 2.0;
+        match h {
+            0 => cv.text(&t, "0", x, y, 20.0),
+            24 => cv.text(&t.clone().right(), "24", x + w - 20.0, y, 20.0),
+            _ => cv.text(&t.clone().center(), &h.to_string(), c - 10.0, y, 20.0),
+        };
+    }
+    let sum = |st: &str| list.iter().filter(|l| l.2 == st).map(|l| l.1 - l.0).sum::<usize>();
+    let head = match (sum("off"), sum("mb")) {
+        (0, 0) => "Відключень немає".to_string(),
+        (n, 0) => format!("Без світла: {}", dur(n)),
+        (0, m) => format!("Можливі відключення: {}", dur(m)),
+        (n, m) => format!("Без світла: {}, можливо ще {}", dur(n), dur(m)),
+    };
+    cv.text(&T::new(10.0).semi().c("#F2F5F8"), &head, x, y + y_sum, w);
+    let hm = |i: usize| format!("{:02}:{:02}", i / 2, i % 2 * 30);
+    for (k, (a, b, s)) in list.iter().enumerate() {
+        let ry = y + y_sum + 17.0 + k as f32 * row;
+        let past = cut >= *b as f32;
+        let k = if past { 0.55 } else { 1.0 };
+        cv.circle(x + 6.0, ry + 7.5, 3.5, dim(s, past));
+        cv.text(&T::new(11.0).semi().c("#F2F5F8").op(k), &format!("{} – {}", hm(*a), hm(*b)), x + 17.0, ry, w - 17.0);
+        cv.text(&T::new(9.5).c("#9FB6CC").op(k).right(), &format!("{}{}", if *s == "mb" { "можливо · " } else { "" }, dur(b - a)), x, ry + 1.0, w);
+    }
+    total
+}
+
+/// Початок доби: сьогодні (0), завтра (1)
+fn day_start(now: DateTime<Local>, n: i64) -> DateTime<Local> {
+    Local.from_local_datetime(&(now.date_naive() + Duration::days(n)).and_hms_opt(0, 0, 0).unwrap()).earliest().unwrap_or(now + Duration::days(n))
+}
+
 impl Light {
     pub fn new(env: &Env) -> Light {
         let rd = |n: &str| std::fs::read_to_string(env.cache.join(n)).or_else(|_| std::fs::read_to_string(env.root.join(n))).ok().map(|t| t.trim_start_matches('\u{feff}').to_string());
@@ -170,8 +266,7 @@ impl Light {
     fn recalc(&mut self, env: &Env) {
         let now = env.now;
         let was_soon = self.soon.take();
-        let d0 = Local.from_local_datetime(&now.date_naive().and_hms_opt(0, 0, 0).unwrap()).earliest().unwrap_or(now);
-        let d1 = Local.from_local_datetime(&(now.date_naive() + Duration::days(1)).and_hms_opt(0, 0, 0).unwrap()).earliest().unwrap_or(d0 + Duration::days(1));
+        let (d0, d1) = (day_start(now, 0), day_start(now, 1));
         let mins = now.hour() as f64 * 60.0 + now.minute() as f64 + now.second() as f64 / 60.0;
         self.view.ang = (mins / 1440.0 * 2.0 * std::f64::consts::PI) as f32;
         let bat_note = unsafe {
@@ -387,6 +482,32 @@ impl Card for Light {
             _ => {}
         }
     }
+    /// Графік на сьогодні й, коли вже відомий, на завтра
+    fn details(&self, cv: &mut Cv, w: f32, env: &Env) -> f32 {
+        let day = |n: i64| {
+            let d = day_start(env.now, n);
+            let segs = self.slots_for(env, d).filter(|s| s.iter().any(|x| *x != "na"))?;
+            Some((format!("{} · {}, {}", if n == 0 { "Сьогодні" } else { "Завтра" }, DAYS[weekday_idx(&d)], d.format("%d.%m")), segs))
+        };
+        let now = sod(&env.now) as f32 / 3600.0;
+        let blocks: Vec<_> = [(day(0), Some(now)), (day(1), None)].into_iter().filter_map(|(d, n)| d.map(|d| (d.0, d.1, n))).collect();
+        let side = w >= 430.0 && blocks.len() == 2;
+        let bw = if side { (w - 20.0) / 2.0 } else { w };
+        let (mut y, mut total) = (0.0f32, 0.0f32);
+        for (i, (title, segs, now)) in blocks.iter().enumerate() {
+            if side {
+                total = total.max(day_block(cv, i as f32 * (bw + 20.0), 0.0, bw, title, segs, *now));
+            } else {
+                if i > 0 {
+                    y += 10.0;
+                    cv.rect(0.0, y - 6.0, w, 1.0, 0.0, hex("#30FFFFFF"));
+                }
+                y += day_block(cv, 0.0, y, bw, title, segs, *now);
+                total = y;
+            }
+        }
+        total
+    }
     fn content(&mut self, cv: &mut Cv, w: f32, _env: &Env) -> f32 {
         let v = &self.view;
         let ts = T::new(9.0).semi().c(v.state_col).center().wrap();
@@ -448,6 +569,17 @@ mod tests {
         assert!(r.fresh(h(12)) && !r.fresh(h(25)));
         let on = super::Real { state: "on".into(), ..r.clone() };
         assert!(on.fresh(h(100)) && !on.fresh(h(200)));
+    }
+
+    #[test]
+    fn outage_list() {
+        let mut s = ["on"; 48];
+        s[2..10].fill("off");
+        s[10..11].fill("mb");
+        s[43..].fill("off");
+        let l = super::outages(&s);
+        assert_eq!(l, vec![(2, 10, "off"), (10, 11, "mb"), (43, 48, "off")]);
+        assert_eq!((super::dur(8), super::dur(5), super::dur(1)), ("4 год".into(), "2 год 30 хв".into(), "30 хв".to_string()));
     }
 
     #[test]
