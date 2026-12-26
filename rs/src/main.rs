@@ -935,7 +935,9 @@ impl App {
             self.cv.ox = 0.0;
             self.cv.oy = 0.0;
             self.cv.card = usize::MAX;
-            self.cv.rect_line(0.75, 0.75, self.wpx as f32 / self.cv.s - 1.5, self.hpx as f32 / self.cv.s - 1.5, 11.0, hex(if light { "#661767C2" } else { "#5547A8FF" }), 1.5);
+            // по краях карток, а не вікна: у вікні праворуч і знизу є ще проміжок після останньої картки, і рамка виходила зсунутою
+            let (fw, fh) = placed.iter().fold((0.0f32, 0.0f32), |m, p| (m.0.max(p.x + p.w), m.1.max(p.y + p.h)));
+            self.cv.rect_line(0.0, 0.0, fw, fh, 10.0, hex(if light { "#661767C2" } else { "#5547A8FF" }), 1.5);
             self.cv.card = 0;
         }
         if part.is_none() {
