@@ -53,16 +53,20 @@ pub fn draw(cv: &mut Cv, w: f32, env: &Env, max: Option<usize>) -> f32 {
     if cv.dry {
         return total;
     }
-    // у ряду вищої висоти градієнт заповнює всю картку
-    bot_h += (cv.fill_h - total).max(0.0);
+    // у вищій картці градієнт заповнює її всю: риска з подіями внизу, число з місяцем посередині вільного поля
+    let extra = (cv.fill_h - total).max(0.0);
+    bot_h += extra;
     cv.rect4(0.0, 0.0, w, top_h, [10.0, 10.0, 0.0, 0.0], hex("#F4F7FA"));
     cv.text(&tn, DAYS[weekday_idx(&now)], 0.0, 4.0, w);
     cv.vgrad(0.0, top_h, w, bot_h, [0.0, 0.0, 10.0, 10.0], hex("#3C97EA"), hex("#1F6BC0"));
-    let mut y = top_h;
-    cv.text(&num_t, &now.day().to_string(), 0.0, y - 2.0, w);
-    y += num_h;
-    cv.text(&my_t, &format!("{} {}", month_name(now.month()), now.year()), 0.0, y, w);
-    y += cv.line_h(&my_t) + 5.0;
+    // поля над цифрами й під місяцем до риски однакові (рахуємо від самих цифр, а не від рядка з його порожнім верхом)
+    let line_y = top_h + num_h + cv.line_h(&my_t) + 5.0 + extra;
+    let (dt, _) = cv.digits_y(&num_t, top_h - 2.0);
+    let (_, mb) = cv.digits_y(&my_t, top_h + num_h);
+    let sh = if extra > 0.0 { (((line_y - mb) - (dt - top_h)) / 2.0).clamp(-6.0, extra).round() } else { 0.0 };
+    cv.text(&num_t, &now.day().to_string(), 0.0, top_h - 2.0 + sh, w);
+    cv.text(&my_t, &format!("{} {}", month_name(now.month()), now.year()), 0.0, top_h + num_h + sh, w);
+    let mut y = line_y;
     cv.rect(10.0, y, w - 20.0, 1.0, 0.0, hex("#40FFFFFF"));
     y += 1.0 + 3.0;
     let (ex, ew) = (8.0, w - 16.0);
