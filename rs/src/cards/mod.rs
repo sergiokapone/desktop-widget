@@ -32,7 +32,7 @@ pub fn build(env: &Env) -> Vec<Box<dyn Card>> {
     v.push(Box::new(clock::Clock));
     v.push(Box::new(weather::Weather::new(env)));
     v.push(Box::new(calendar::Calendar::new()));
-    v.push(Box::new(date::DateCard::new(env)));
+    v.push(Box::new(date::DateCard));
     v.push(Box::new(battery::Battery::new()));
     v.push(Box::new(gauges::Gauges::new()));
     v.push(Box::new(drives::Drives::new()));

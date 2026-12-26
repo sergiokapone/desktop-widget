@@ -2,6 +2,7 @@
 // (без перекомпонування WPF, тож нічого не смикається); дублікат на іншому моніторі - те саме зображення в другому вікні.
 #![windows_subsystem = "windows"]
 
+mod agenda;
 mod card;
 mod cards;
 mod actions;
@@ -1105,6 +1106,13 @@ impl App {
         self.placed.iter().find(|p| x >= p.x * s && x < (p.x + p.w) * s && y >= p.y * s && y < (p.y + p.h) * s).map(|p| p.idx)
     }
 
+    /// Події живуть в Env, а для оновлення їм самим потрібен Env: на час виклику виймаємо їх звідти
+    fn with_agenda(&mut self, f: impl FnOnce(&mut agenda::Agenda, &Env)) {
+        let mut a = std::mem::replace(&mut self.env.agenda, agenda::Agenda::new());
+        f(&mut a, &self.env);
+        self.env.agenda = a;
+    }
+
     fn do_tick(&mut self) {
         if let Some(d) = &self.demo {
             let k = d.trim_end_matches('?');
@@ -1117,6 +1125,9 @@ impl App {
         }
         self.env.now = Local::now();
         self.env.tick += 1;
+        if self.env.cfg.show("calendar") || self.env.cfg.show("date") {
+            self.with_agenda(|a, env| a.tick(env));
+        }
         self.asleep.resize(self.cards.len(), false);
         for (i, c) in self.cards.iter_mut().enumerate() {
             // прихована картка спить: ні запитів, ні потоків, ні попереджень. Винятки: розпочате (таймер, запис, скачування)
@@ -1560,6 +1571,7 @@ impl App {
                 for c in self.cards.iter_mut() {
                     c.refresh();
                 }
+                self.env.agenda.refresh();
                 self.env.log("refresh all");
                 self.do_tick();
             }
@@ -1923,6 +1935,12 @@ impl App {
                 any = true;
                 continue;
             }
+            if ck == "events" {
+                let sub = sub.to_string();
+                self.with_agenda(|a, env| a.data(&sub, m.res, env));
+                any = true;
+                continue;
+            }
             if let Some(c) = self.cards.iter_mut().find(|c| c.key() == ck) {
                 if !m.bin.is_empty() {
                     c.data_bin(sub, m.bin, &mut self.env);
@@ -2272,7 +2290,7 @@ fn main() {
         ReleaseDC(None, screen);
 
         let cfg_h = cfg.s("layout", "vertical").to_lowercase().starts_with('h');
-        let env = Env { cfg, root, cache, tx, wake: wins[0].0 as isize, now: Local::now(), tick: 0, cfg_saved: false, toast: vec![], horiz: cfg_h, wx_sun: None };
+        let env = Env { cfg, root, cache, tx, wake: wins[0].0 as isize, now: Local::now(), tick: 0, cfg_saved: false, toast: vec![], horiz: cfg_h, agenda: agenda::Agenda::new(), wx_sun: None };
         let cards = cards::build(&env);
 
         // порядок і колонки з placement (як у старому віджеті)

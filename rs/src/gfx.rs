@@ -479,6 +479,13 @@ impl Cv {
         self.fonts.get(t.ff).as_scaled(self.fonts.scale(t.ff, t.size)).ascent()
     }
 
+    /// Верх і низ самих цифр (без полів рядка) для тексту, намальованого в y; у цілих пікселях екрана, як у draw_line
+    pub fn digits_y(&self, t: &T, y: f32) -> (f32, f32) {
+        let base = ((self.oy + y + self.ascent(t)) * self.s).round();
+        let h = (0.7 * t.size * self.s).round(); // висота цифр Segoe UI
+        ((base - h) / self.s - self.oy, base / self.s - self.oy)
+    }
+
     fn wrap_lines(&self, t: &T, s: &str, w: f32) -> Vec<String> {
         let mut out = Vec::new();
         for para in s.split('\n') {

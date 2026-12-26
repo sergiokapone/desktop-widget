@@ -143,7 +143,7 @@ fn dur(n: usize) -> String {
 
 /// Доба в панелі подробиць: заголовок, смуга 0-24, скільки без світла і список відрізків. now - поточна година дробом (None - завтра)
 fn day_block(cv: &mut Cv, x: f32, y: f32, w: f32, title: &str, segs: &[&'static str; 48], now: Option<f32>) -> f32 {
-    let (y_bar, h_bar, row) = (20.0f32, 20.0f32, 17.0f32);
+    let (y_bar, h_bar, row) = (20.0f32, 20.0f32, 19.0f32);
     let y_sum = y_bar + h_bar + 17.0;
     let list = outages(segs);
     let total = y_sum + 16.0 + list.len() as f32 * row;
@@ -203,10 +203,26 @@ fn day_block(cv: &mut Cv, x: f32, y: f32, w: f32, title: &str, segs: &[&'static 
     for (k, (a, b, s)) in list.iter().enumerate() {
         let ry = y + y_sum + 17.0 + k as f32 * row;
         let past = cut >= *b as f32;
+        let cur = now.is_some() && !past && cut >= *a as f32;
+        if cur {
+            // відключення, яке триває зараз: обводка й легкий фон
+            let mut c = hex(col_of(s));
+            cv.rect_line(x + 0.5, ry - 1.0, w - 1.0, row - 1.0, 5.0, c, 1.0);
+            c[3] = 40;
+            cv.rect(x + 0.5, ry - 1.0, w - 1.0, row - 1.0, 5.0, c);
+        }
         let k = if past { 0.55 } else { 1.0 };
-        cv.circle(x + 6.0, ry + 7.5, 3.5, dim(s, past));
-        cv.text(&T::new(11.0).semi().c("#F2F5F8").op(k), &format!("{} – {}", hm(*a), hm(*b)), x + 17.0, ry, w - 17.0);
-        cv.text(&T::new(9.5).c("#9FB6CC").op(k).right(), &format!("{}{}", if *s == "mb" { "можливо · " } else { "" }, dur(b - a)), x, ry + 1.0, w);
+        cv.circle(x + 8.0, ry + 7.5, 3.5, dim(s, past));
+        let (tt, span) = (T::new(11.0).semi().c("#F2F5F8").op(k), format!("{} – {}", hm(*a), hm(*b)));
+        cv.text(&tt, &span, x + 18.0, ry, w - 18.0);
+        // тривалість - лише якщо не налізе на години (віджет в один стовпець вузький)
+        let td = T::new(9.5).c(if cur { "#DDE7F0" } else { "#9FB6CC" }).op(k).right();
+        let room = w - 6.0 - 18.0 - cv.width(&tt, &span) - 6.0;
+        let long = dur(b - a);
+        let opts = if *s == "mb" { vec![format!("можливо · {long}"), "можливо".into()] } else { vec![long] };
+        if let Some(d) = opts.iter().find(|d| cv.width(&td, d) <= room) {
+            cv.text(&td, d, x, ry + 1.0, w - 6.0);
+        }
     }
     total
 }
