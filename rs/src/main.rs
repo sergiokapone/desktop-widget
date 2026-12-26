@@ -11,6 +11,7 @@ mod events;
 mod gfx;
 mod shell;
 mod panel;
+mod procview;
 mod tips;
 mod layouts;
 mod update;
