@@ -83,6 +83,44 @@ pub fn save_cfg(env: &Env) {
     }
 }
 
+/// Типова гаряча клавіша «підняти / сховати віджет» (config: hotkey; "" - вимкнено)
+pub const HOTKEY_DEFAULT: &str = "Ctrl+Alt+W";
+
+/// "Ctrl+Alt+W" -> (модифікатори RegisterHotKey, код клавіші). Потрібен хоча б один модифікатор, крім F1-F24
+pub fn parse_hotkey(s: &str) -> Option<(u32, u32)> {
+    let (mut mods, mut key) = (0u32, None);
+    for p in s.split('+').map(|p| p.trim().to_uppercase()) {
+        let m = match p.as_str() {
+            "ALT" => 1,
+            "CTRL" | "CONTROL" => 2,
+            "SHIFT" => 4,
+            "WIN" => 8,
+            _ => 0,
+        };
+        if m != 0 {
+            mods |= m;
+            continue;
+        }
+        let vk = match p.as_bytes() {
+            [c] if c.is_ascii_alphanumeric() => *c as u32,
+            [b'F', rest @ ..] => std::str::from_utf8(rest).ok()?.parse::<u32>().ok().filter(|n| (1..=24).contains(n)).map(|n| 0x6F + n)?,
+            _ => match p.as_str() {
+                "SPACE" => 0x20,
+                "HOME" => 0x24,
+                "END" => 0x23,
+                "INSERT" => 0x2D,
+                "PAUSE" => 0x13,
+                _ => return None,
+            },
+        };
+        if key.replace(vk).is_some() {
+            return None;
+        }
+    }
+    let key = key?;
+    (mods != 0 || (0x70..=0x87).contains(&key)).then_some((mods, key))
+}
+
 pub fn cfg_stamp(env: &Env) -> Option<std::time::SystemTime> {
     std::fs::metadata(&env.cfg.path).and_then(|m| m.modified()).ok()
 }
@@ -473,6 +511,7 @@ pub const ID_NEWCOL: usize = 601;
 pub const ID_HDR: usize = 700; // заголовки колонок у списку (неактивні), 700..709
 pub const ID_THEME: usize = 500; // + індекс у gfx::THEMES
 pub const ID_GLASS: usize = 520; // + індекс у gfx::GLASS
+pub const ID_SETTINGS: usize = 20;
 pub const ID_REFRESH: usize = 8;
 pub const ID_UPDATE: usize = 10;
 pub const ID_UPDATE_NOW: usize = 12;
@@ -764,6 +803,7 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         add(m, ID_LOCK, "Заблокувати позицію", st.locked);
         add(m, ID_AUTOSTART, "Автозапуск з Windows", autostart_on());
         sep(m);
+        add(m, ID_SETTINGS, "Налаштування…", false);
         add(m, ID_OPENCFG, "Відкрити config.json", false);
         add(m, ID_HELP, "Довідка: усі налаштування (GitHub)", false);
         add(m, ID_RESTART, "Перезапустити", false);
@@ -900,4 +940,19 @@ pub fn top_menu() -> Option<HWND> {
         let _ = EnumWindows(Some(cb), LPARAM(&mut found as *mut _ as isize));
     }
     found
+}
+
+#[cfg(test)]
+mod hotkey_tests {
+    use super::*;
+
+    #[test]
+    fn parse() {
+        assert_eq!(parse_hotkey("Ctrl+Alt+W"), Some((3, 0x57)));
+        assert_eq!(parse_hotkey(" win + shift + f9 "), Some((12, 0x78)));
+        assert_eq!(parse_hotkey("F12"), Some((0, 0x7B)));
+        for bad in ["W", "Ctrl", "Ctrl+A+B", "Ctrl+F99", "Ctrl+??", ""] {
+            assert_eq!(parse_hotkey(bad), None, "{bad}");
+        }
+    }
 }

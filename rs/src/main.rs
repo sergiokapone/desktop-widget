@@ -10,6 +10,7 @@ mod alarm;
 mod cfg;
 mod events;
 mod gfx;
+mod settings;
 mod shell;
 mod panel;
 mod procview;
@@ -157,6 +158,8 @@ struct App {
     act_down: Option<(usize, i32)>,
     peek: Option<Peek>,                  // віджет тимчасово піднято кліком по іконці в треї
     peek_ended: Instant,
+    hotkey_done: bool,                   // гарячу клавішу зареєстровано (або відмовились)
+    preview: Option<(cfg::Cfg, isize)>,  // вигляд, який приміряють у вікні налаштувань, і те вікно
     flash: Option<(usize, Instant)>, // щойно перенесена з меню картка: коротка підсвітка, щоб око знайшло нове місце
     undo: Option<(String, String, Instant)>, // щойно схована картка: (ключ, назва, коли) - для «Скасувати»
 }
@@ -248,6 +251,11 @@ impl App {
             self.card_hover = (0..self.cards.len()).find(|&i| self.cards[i].key() == k).map(|i| (i, Instant::now() - std::time::Duration::from_secs(5)));
             self.hover = self.card_hover.filter(|_| d.ends_with('?')).map(|c| (c.0, HELP_HIT));
         }
+        self.sync_hotkey();
+        // вікно налаштувань зникло без прощання (знятий процес)
+        if self.preview.as_ref().map_or(false, |p| !unsafe { IsWindow(Some(HWND(p.1 as *mut core::ffi::c_void))) }.as_bool()) {
+            self.end_preview();
+        }
         self.sync_mouse(); // і для щойно доданих моніторів, і після правки config.json
         if self.bye {
             return;
@@ -273,6 +281,59 @@ impl App {
         self.housekeeping();
         if !self.bye {
             self.update_poll();
+        }
+    }
+
+    /// Реєструє гарячу клавішу. Після перезапуску стара копія ще мить її тримає, тому пробуємо кілька секунд
+    fn sync_hotkey(&mut self) {
+        if self.hotkey_done {
+            return;
+        }
+        let name = self.env.cfg.s("hotkey", shell::HOTKEY_DEFAULT);
+        let Some((mods, vk)) = shell::parse_hotkey(&name) else {
+            self.hotkey_done = true;
+            return;
+        };
+        // 0x4000 = MOD_NOREPEAT: утримана клавіша не блимає віджетом
+        if unsafe { RegisterHotKey(Some(self.wins[0]), 1, HOT_KEY_MODIFIERS(mods | 0x4000), vk) }.is_ok() {
+            self.hotkey_done = true;
+        } else if self.env.tick >= 8 {
+            self.hotkey_done = true;
+            self.env.log(&format!("hotkey {name} зайнята"));
+            if self.env.cfg.get("hotkey").is_some() {
+                self.env.toast.push(("Гаряча клавіша зайнята".into(), format!("{name} вже використовує інша програма; змініть її в «Налаштуваннях»")));
+            }
+        }
+    }
+
+    /// Конфіг, за яким малюємо: під час примірки - з вибраними у вікні налаштувань кольорами
+    fn look(&self) -> &cfg::Cfg {
+        self.preview.as_ref().map_or(&self.env.cfg, |p| &p.0)
+    }
+
+    fn set_preview(&mut self, json: &[u8], dlg: isize) {
+        let Ok(j) = serde_json::from_slice::<serde_json::Value>(json) else { return };
+        let same = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        if j["path"].as_str().map_or(true, |p| same(std::path::Path::new(p)) != same(&self.env.cfg.path)) {
+            return; // це вікно іншої копії віджета
+        }
+        if j["off"] == serde_json::json!(true) {
+            return self.end_preview();
+        }
+        let mut c = cfg::Cfg { v: self.env.cfg.v.clone(), path: self.env.cfg.path.clone(), broken: true };
+        for k in ["theme", "themeColors", "glassAlpha"] {
+            c.v[k] = j[k].clone();
+        }
+        self.preview = Some((c, dlg));
+        // піднімаємо одразу під вікно налаштувань, щоб зміни було видно
+        self.z(HWND(dlg as *mut core::ffi::c_void));
+        self.render();
+    }
+
+    fn end_preview(&mut self) {
+        if self.preview.take().is_some() {
+            self.z(if self.top || self.desk_up { HWND_TOPMOST } else { HWND_BOTTOM });
+            self.render();
         }
     }
 
@@ -353,7 +414,7 @@ impl App {
                 self.desk_up = ds;
                 self.z(if ds { HWND_TOPMOST } else { HWND_BOTTOM });
             }
-            if self.peek.is_none() && self.env.tick % 10 == 0 && !self.desk_up && self.wins.iter().any(|h| shell::has_visible_below(*h)) {
+            if self.peek.is_none() && self.preview.is_none() && self.env.tick % 10 == 0 && !self.desk_up && self.wins.iter().any(|h| shell::has_visible_below(*h)) {
                 self.z(HWND_BOTTOM);
             }
         }
@@ -531,6 +592,7 @@ fn main() {
     let mut cfg_arg = None;
     let mut tv_cli = None;
     let mut test_alarm = None;
+    let mut only_settings = false;
     // перевірка завантаженого оновлення (update::probe): назвати версію й вийти, без вікон
     if std::env::args().nth(1).as_deref() == Some("--version") {
         use std::io::Write;
@@ -544,6 +606,8 @@ fn main() {
             test_alarm = Some(p.to_string());
         } else if let Some(p) = a.strip_prefix("--config=") {
             cfg_arg = Some(p.to_string());
+        } else if a == "--settings" {
+            only_settings = true;
         } else if a == "top" || a == "--top" {
             top = true;
         } else if let Ok(n) = a.trim_start_matches("--dx=").parse::<i32>() {
@@ -556,6 +620,13 @@ fn main() {
         let cfg_path = cfg::find_config(cfg_arg);
         let cfg = cfg::Cfg::load(&cfg_path);
         let root = cfg_path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        // --settings: лише вікно налаштувань; запущений віджет сам помітить зміну config.json
+        if only_settings {
+            if let Err(e) = settings::run(&cfg_path) {
+                MessageBoxW(None, &windows::core::HSTRING::from(e), w!("Desktop Widget"), MB_OK | MB_ICONWARNING);
+            }
+            return;
+        }
         // службовий режим: --tv-key=KEY_MUTE[,N] надсилає клавішу телевізору, пише результат у tv-cli.txt поруч із конфігом і виходить
         if let Some(spec) = tv_cli {
             let (k, n) = spec.split_once(',').map(|(k, n)| (k.to_string(), n.parse().unwrap_or(1))).unwrap_or((spec.clone(), 1));
@@ -679,6 +750,8 @@ fn main() {
             undo: None,
             peek: None,
             peek_ended: Instant::now() - std::time::Duration::from_secs(10),
+            hotkey_done: false,
+            preview: None,
             drag: None,
             cdrag: None,
             slider_drag: None,

@@ -37,7 +37,7 @@ impl App {
         } else {
             (1.0, 1.0, 1.0, 1.0)
         };
-        let ga = self.env.cfg.i("glassAlpha", 200).clamp(60, 255) as u8;
+        let ga = self.look().i("glassAlpha", 200).clamp(60, 255) as u8;
         let mut key: Vec<u32> = vec![wpx as u32, hpx as u32, s.to_bits(), light as u32, self.edit as u32, shadow_n as u32, shadow_a as u32, ga as u32];
         for p in placed.iter().filter(|p| !p.ch.plain) {
             key.extend([p.x, p.y, p.w, p.h, p.ch.border].map(f32::to_bits));

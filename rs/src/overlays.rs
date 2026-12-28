@@ -5,13 +5,13 @@ use super::*;
 impl App {
     /// Власна палітра, якщо в theme не auto/dark/light
     pub(crate) fn palette(&self) -> Option<Pal> {
-        let name = self.env.cfg.s("theme", "auto").to_lowercase();
+        let name = self.look().s("theme", "auto").to_lowercase();
         if name != "custom" {
             return Pal::preset(&name);
         }
         let mut p = Pal::preset("amber")?;
         for (key, c) in [("bg", &mut p.bg), ("text", &mut p.text), ("accent", &mut p.accent)] {
-            if let Some(s) = self.env.cfg.get("themeColors").and_then(|v| v.get(key)).and_then(|v| v.as_str()) {
+            if let Some(s) = self.look().get("themeColors").and_then(|v| v.get(key)).and_then(|v| v.as_str()) {
                 *c = hex(s);
                 c[3] = 255;
             }
@@ -24,7 +24,7 @@ impl App {
         if self.palette().is_some() {
             return false;
         }
-        match self.env.cfg.s("theme", "auto").to_lowercase().as_str() {
+        match self.look().s("theme", "auto").to_lowercase().as_str() {
             "light" => true,
             "dark" => false,
             _ => self.sys_light,

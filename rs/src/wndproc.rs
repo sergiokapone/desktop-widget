@@ -52,6 +52,18 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
                 }
                 Some(LRESULT(0))
             }
+            WM_HOTKEY => {
+                app.toggle_peek();
+                Some(LRESULT(0))
+            }
+            WM_COPYDATA => {
+                let d = &*(lp.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT);
+                if d.dwData != crate::settings::PREVIEW_MSG || d.lpData.is_null() {
+                    return None;
+                }
+                app.set_preview(std::slice::from_raw_parts(d.lpData as *const u8, d.cbData as usize), wp.0 as isize);
+                Some(LRESULT(1))
+            }
             WM_APP => {
                 if app.drain() {
                     app.env.now = Local::now();

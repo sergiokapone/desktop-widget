@@ -83,6 +83,13 @@ impl App {
             }
             ID_AUTOSTART => set_autostart(!autostart_on()),
             ID_OPENCFG => open_path(&self.env.cfg.path),
+            // окремий процес: віджет тим часом живий і показує вибрані кольори; збережене помітить housekeeping
+            ID_SETTINGS => {
+                let arg = format!("--config={}", self.env.cfg.path.display());
+                if let Err(e) = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args([arg.as_str(), "--settings"]).spawn()) {
+                    self.say(&format!("Не вдалось відкрити налаштування: {e}"), MB_OK | MB_ICONWARNING);
+                }
+            }
             ID_HELP => open_path(std::path::Path::new(HELP_URL)),
             i if (ID_THEME..ID_THEME + THEMES.len()).contains(&i) => {
                 let name = THEMES[i - ID_THEME].0;
