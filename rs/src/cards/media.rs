@@ -451,13 +451,13 @@ fn start_download(env: &mut Env, audio: bool) {
         env.toast.push(("Скачування".into(), "Попереднє ще триває".into()));
         return;
     }
-    env.toast.push(("Скачування".into(), "Починаю…".into()));
     let (app, _) = NOW.lock().map(|n| n.clone()).unwrap_or_default();
     if app.is_empty() || exe_of(&app) == "aimp.exe" {
         env.toast.push(("Скачати".into(), "Скачування працює лише для YouTube у браузері".into()));
         DL_BUSY.store(false, Ordering::SeqCst);
         return;
     }
+    env.toast.push(("Скачування".into(), "Починаю…".into()));
     let dir = default_dl_dir(env);
     let _ = std::fs::create_dir_all(&dir);
     let exe = ytdlp_exe(env);

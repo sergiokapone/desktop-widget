@@ -192,7 +192,12 @@ impl Drives {
             let label = String::from_utf16_lossy(&lab).trim_end_matches('\0').to_string();
             let h = open_vol(&letter);
             let devnum = h.and_then(device_number);
-            let ext = *self.ext_cache.entry(letter.clone()).or_insert_with(|| h.map_or(false, |h| matches!(bus_type(h), 7 | 12 | 13)));
+            // якщо том не відкрився, нічого не запам'ятовуємо: спитаємо наступного разу
+            let ext = match (self.ext_cache.get(&letter), h) {
+                (Some(e), _) => *e,
+                (None, Some(h)) => *self.ext_cache.entry(letter.clone()).or_insert(matches!(bus_type(h), 7 | 12 | 13)),
+                (None, None) => false,
+            };
             if let Some(h) = h {
                 unsafe {
                     let _ = CloseHandle(h);
@@ -204,6 +209,7 @@ impl Drives {
             }
             out.push(Drive { root, letter, label, free: avail as f64, total: total as f64, removable, devnum });
         }
+        self.ext_cache.retain(|l, _| mask & (1 << (l.as_bytes()[0] - b'A')) != 0); // під тією ж літерою може з'явитися інший диск
         self.list = out;
     }
 

@@ -5,15 +5,21 @@ use chrono::{Duration, Local, TimeZone};
 
 pub struct Moon;
 
+const SYN: f64 = 29.530588853; // синодичний місяць, днів
+
 fn phase() -> (f64, f64) {
-    let syn = 29.530588853;
     let unix = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
     let jd = unix / 86400.0 + 2440587.5;
-    let mut age = (jd - 2451550.1) % syn;
+    let mut age = (jd - 2451550.1) % SYN;
     if age < 0.0 {
-        age += syn;
+        age += SYN;
     }
-    (age, age / syn)
+    (age, age / SYN)
+}
+
+/// Назва фази за віком Місяця в днях: вісім рівних проміжків із серединами в новому місяці, чвертях і повні
+fn phase_name(age: f64) -> &'static str {
+    ["Новий місяць", "Молодий серп", "Перша чверть", "Зростаючий", "Повний місяць", "Спадний", "Остання чверть", "Старий серп"][(age / SYN * 8.0).round() as usize % 8]
 }
 
 impl Card for Moon {
@@ -29,25 +35,7 @@ impl Card for Moon {
     fn content(&mut self, cv: &mut Cv, w: f32, env: &Env) -> f32 {
         let (age, p) = phase();
         let ill = (1.0 - (2.0 * std::f64::consts::PI * p).cos()) / 2.0;
-        let name = if age < 1.85 {
-            "Новий місяць"
-        } else if age < 5.54 {
-            "Молодий серп"
-        } else if age < 9.22 {
-            "Перша чверть"
-        } else if age < 12.91 {
-            "Зростаючий"
-        } else if age < 16.61 {
-            "Повний місяць"
-        } else if age < 20.3 {
-            "Спадний"
-        } else if age < 23.99 {
-            "Старий серп"
-        } else if age < 27.68 {
-            "Остання чверть"
-        } else {
-            "Новий місяць"
-        };
+        let name = phase_name(age);
         // тривалість дня й час до сходу/заходу
         let mut day = String::new();
         if let Some(s) = &env.wx_sun {
@@ -107,5 +95,18 @@ impl Card for Moon {
         cv.text(&td, &day, 0.0, top_h + 4.0, w);
         let _ = Duration::zero();
         total
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phases_in_order() {
+        // чверть - це 7,4 і 22,1 дня, повня - 14,8
+        let n = |a: f64| phase_name(a);
+        assert_eq!([n(0.0), n(7.4), n(14.8), n(22.1), n(29.4)], ["Новий місяць", "Перша чверть", "Повний місяць", "Остання чверть", "Новий місяць"]);
+        assert_eq!([n(3.7), n(11.0), n(18.4), n(25.8)], ["Молодий серп", "Зростаючий", "Спадний", "Старий серп"]);
     }
 }

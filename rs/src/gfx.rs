@@ -1,5 +1,6 @@
 // Малювання: прості фігури, текст (fontdue) з тими ж розмірами, що в WPF-версії, переноси слів, підрізання, зони кліків.
-use ab_glyph::{point, Font as AbFont, FontVec, PxScale, ScaleFont};
+use ab_glyph::{point, Font as AbFont, FontVec, PxScale};
+use std::cell::Cell;
 use std::collections::HashMap;
 use tiny_skia as sk;
 
@@ -28,6 +29,8 @@ pub enum Ff {
 
 pub struct Fonts {
     f: Vec<FontVec>,
+    adv: Vec<Vec<Cell<f32>>>,   // ширини символів до U+0600 у частках em; NaN - ще не рахували
+    vert: Vec<(f32, f32, f32)>, // ascent, descent, line_gap у частках em
 }
 
 fn load(names: &[&str]) -> FontVec {
@@ -44,16 +47,35 @@ fn load(names: &[&str]) -> FontVec {
 
 impl Fonts {
     pub fn new() -> Fonts {
-        Fonts {
-            f: vec![
-                load(&["segoeuil.ttf"]),
-                load(&["segoeui.ttf"]),
-                load(&["seguisb.ttf"]),
-                load(&["segoeuib.ttf"]),
-                load(&["seguisym.ttf"]),
-                load(&["segmdl2.ttf"]),
-            ],
+        let f = vec![
+            load(&["segoeuil.ttf"]),
+            load(&["segoeui.ttf"]),
+            load(&["seguisb.ttf"]),
+            load(&["segoeuib.ttf"]),
+            load(&["seguisym.ttf"]),
+            load(&["segmdl2.ttf"]),
+        ];
+        let adv = f.iter().map(|_| vec![Cell::new(f32::NAN); 0x600]).collect();
+        let vert = f
+            .iter()
+            .map(|x| {
+                let em = x.units_per_em().unwrap_or(2048.0);
+                (x.ascent_unscaled() / em, x.descent_unscaled() / em, x.line_gap_unscaled() / em)
+            })
+            .collect();
+        Fonts { f, adv, vert }
+    }
+    /// Ширина символу в частках em; пошук у таблицях шрифту дорогий, тож результат пам'ятаємо
+    fn adv(&self, ff: Ff, ch: char) -> f32 {
+        let raw = || {
+            let f = self.get(ff);
+            f.h_advance_unscaled(f.glyph_id(ch)) / f.units_per_em().unwrap_or(2048.0)
+        };
+        let Some(c) = self.adv[ff as usize].get(ch as usize) else { return raw() };
+        if c.get().is_nan() {
+            c.set(raw());
         }
+        c.get()
     }
     fn get(&self, ff: Ff) -> &FontVec {
         &self.f[ff as usize]
@@ -159,6 +181,7 @@ pub struct Cv {
     pub light: bool, // світла тема: світлі нейтральні кольори інвертуються, насичені темнішають
     pub fonts: Fonts,
     cache: HashMap<GlyphKey, GlyphBmp>,
+    luts: HashMap<Col, Box<[f32; 256]>>, // покриття гліфа -> непрозорість, для кожного кольору тексту
     mask: Option<sk::Mask>,
     clip_px: Option<(i32, i32, i32, i32)>,
 }
@@ -225,7 +248,6 @@ pub fn rrect4(x: f32, y: f32, w: f32, h: f32, r: [f32; 4]) -> Option<sk::Path> {
 }
 
 #[allow(dead_code)]
-#[allow(dead_code)]
 impl Cv {
     pub fn new(w: u32, h: u32, s: f32) -> Cv {
         Cv {
@@ -241,6 +263,7 @@ impl Cv {
             light: false,
             fonts: Fonts::new(),
             cache: HashMap::new(),
+            luts: HashMap::new(),
             mask: None,
             clip_px: None,
         }
@@ -436,35 +459,25 @@ impl Cv {
 
     // ---------------------------------------------------------------- текст
 
-    /// Глyph із субпіксельним зсувом по X (чверті пікселя), baseline на цілому пікселі
-    fn glyph(&mut self, ff: Ff, ch: char, px: f32, q: u8) -> &GlyphBmp {
-        let key = (ff, ch, (px * 16.0).round() as u32, q);
-        if !self.cache.contains_key(&key) {
-            let font = self.fonts.get(ff);
-            let g = font.glyph_id(ch).with_scale_and_position(self.fonts.scale(ff, px), point(q as f32 / 4.0, 0.0));
-            let bmp = match font.outline_glyph(g) {
-                Some(og) => {
-                    let b = og.px_bounds();
-                    let (w, h) = ((b.max.x - b.min.x).ceil() as usize, (b.max.y - b.min.y).ceil() as usize);
-                    let mut data = vec![0u8; w * h];
-                    og.draw(|x, y, c| {
-                        let (x, y) = (x as usize, y as usize);
-                        if x < w && y < h {
-                            data[y * w + x] = (c.clamp(0.0, 1.0) * 255.0) as u8;
-                        }
-                    });
-                    (b.min.x.floor() as i32, b.min.y.floor() as i32, w, h, data)
-                }
-                None => (0, 0, 0, 0, Vec::new()),
-            };
-            self.cache.insert(key, bmp);
-        }
-        &self.cache[&key]
+    /// Гліф із субпіксельним зсувом по X (чверті пікселя), baseline на цілому пікселі
+    fn rasterize(fonts: &Fonts, ff: Ff, ch: char, px: f32, q: u8) -> GlyphBmp {
+        let font = fonts.get(ff);
+        let g = font.glyph_id(ch).with_scale_and_position(fonts.scale(ff, px), point(q as f32 / 4.0, 0.0));
+        let Some(og) = font.outline_glyph(g) else { return (0, 0, 0, 0, Vec::new()) };
+        let b = og.px_bounds();
+        let (w, h) = ((b.max.x - b.min.x).ceil() as usize, (b.max.y - b.min.y).ceil() as usize);
+        let mut data = vec![0u8; w * h];
+        og.draw(|x, y, c| {
+            let (x, y) = (x as usize, y as usize);
+            if x < w && y < h {
+                data[y * w + x] = (c.clamp(0.0, 1.0) * 255.0) as u8;
+            }
+        });
+        (b.min.x.floor() as i32, b.min.y.floor() as i32, w, h, data)
     }
 
     fn adv(&self, ff: Ff, ch: char, size: f32) -> f32 {
-        let f = self.fonts.get(ff);
-        f.as_scaled(self.fonts.scale(ff, size)).h_advance(f.glyph_id(ch))
+        self.fonts.adv(ff, ch) * size
     }
 
     pub fn width(&self, t: &T, s: &str) -> f32 {
@@ -472,11 +485,11 @@ impl Cv {
     }
 
     pub fn line_h(&self, t: &T) -> f32 {
-        let sf = self.fonts.get(t.ff).as_scaled(self.fonts.scale(t.ff, t.size));
-        sf.ascent() - sf.descent() + sf.line_gap()
+        let (asc, desc, gap) = self.fonts.vert[t.ff as usize];
+        (asc - desc + gap) * t.size
     }
     fn ascent(&self, t: &T) -> f32 {
-        self.fonts.get(t.ff).as_scaled(self.fonts.scale(t.ff, t.size)).ascent()
+        self.fonts.vert[t.ff as usize].0 * t.size
     }
 
     /// Верх і низ самих цифр (без полів рядка) для тексту, намальованого в y; у цілих пікселях екрана, як у draw_line
@@ -590,45 +603,43 @@ impl Cv {
         let (w, h) = (self.pm.width() as i32, self.pm.height() as i32);
         let (cx0, cy0, cx1, cy1) = self.clip_px.unwrap_or((0, 0, w, h));
         let col = if self.light { theme_col(t.col) } else { t.col };
-        // світлий текст на темному виглядає тонше за лінійного змішування: трохи підсилюємо покриття (як гамма в DirectWrite)
-        let lum = (0.30 * col[0] as f32 + 0.59 * col[1] as f32 + 0.11 * col[2] as f32) / 255.0;
-        let expo = 1.0 - 0.32 * lum;
-        let mut lut = [0f32; 256];
-        for (i, v) in lut.iter_mut().enumerate() {
-            *v = (i as f32 / 255.0).powf(expo) * (col[3] as f32 / 255.0);
+        let Cv { pm, fonts, cache, luts, .. } = self;
+        if luts.len() > 128 {
+            luts.clear(); // кольори з плавною появою не мають накопичуватись
         }
+        let lut = luts.entry(col).or_insert_with(|| {
+            // світлий текст на темному виглядає тонше за лінійного змішування: трохи підсилюємо покриття (як гамма в DirectWrite)
+            let lum = (0.30 * col[0] as f32 + 0.59 * col[1] as f32 + 0.11 * col[2] as f32) / 255.0;
+            let expo = 1.0 - 0.32 * lum;
+            Box::new(std::array::from_fn(|i| (i as f32 / 255.0).powf(expo) * (col[3] as f32 / 255.0)))
+        });
+        let data = pm.data_mut();
         for ch in text.chars() {
-            let adv = self.adv(t.ff, ch, t.size) * s;
+            let adv = fonts.adv(t.ff, ch) * t.size * s;
             if ch != ' ' {
                 let ix = pen.floor();
                 let q = (((pen - ix) * 4.0) as u8).min(3);
-                let (ox, oy, gw, gh, bm) = {
-                    let g = self.glyph(t.ff, ch, ps, q);
-                    (g.0, g.1, g.2, g.3, g.4.clone())
-                };
-                let gx = ix as i32 + ox;
-                let gy = by + oy;
-                let data = self.pm.data_mut();
-                for row in 0..gh {
-                    let py = gy + row as i32;
-                    if py < cy0 || py >= cy1 {
-                        continue;
-                    }
-                    for cx in 0..gw {
-                        let px = gx + cx as i32;
-                        if px < cx0 || px >= cx1 {
-                            continue;
+                let key = (t.ff, ch, (ps * 16.0).round() as u32, q);
+                let (ox, oy, gw, gh, bm) = &*cache.entry(key).or_insert_with(|| Cv::rasterize(fonts, t.ff, ch, ps, q));
+                let (gx, gy) = (ix as i32 + ox, by + oy);
+                // видима частина гліфа
+                let (c0, c1) = ((cx0 - gx).max(0), (cx1 - gx).min(*gw as i32));
+                let (r0, r1) = ((cy0 - gy).max(0), (cy1 - gy).min(*gh as i32));
+                if c0 < c1 {
+                    for row in r0..r1 {
+                        let src = &bm[row as usize * gw..][c0 as usize..c1 as usize];
+                        let o = (((gy + row) * w + gx + c0) * 4) as usize;
+                        for (px, &m) in data[o..].chunks_exact_mut(4).zip(src) {
+                            let cov = lut[m as usize];
+                            if cov <= 0.0 {
+                                continue;
+                            }
+                            let inv = 1.0 - cov;
+                            px[0] = (col[0] as f32 * cov + px[0] as f32 * inv) as u8;
+                            px[1] = (col[1] as f32 * cov + px[1] as f32 * inv) as u8;
+                            px[2] = (col[2] as f32 * cov + px[2] as f32 * inv) as u8;
+                            px[3] = (255.0 * cov + px[3] as f32 * inv) as u8;
                         }
-                        let cov = lut[bm[row * gw + cx] as usize];
-                        if cov <= 0.0 {
-                            continue;
-                        }
-                        let i = ((py * w + px) * 4) as usize;
-                        let inv = 1.0 - cov;
-                        data[i] = (col[0] as f32 * cov + data[i] as f32 * inv) as u8;
-                        data[i + 1] = (col[1] as f32 * cov + data[i + 1] as f32 * inv) as u8;
-                        data[i + 2] = (col[2] as f32 * cov + data[i + 2] as f32 * inv) as u8;
-                        data[i + 3] = (255.0 * cov + data[i + 3] as f32 * inv) as u8;
                     }
                 }
             }

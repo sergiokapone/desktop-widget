@@ -1491,7 +1491,7 @@ impl App {
             Some(serde_json::Value::String(s)) if s == "removable" || s == "off" => s.clone(),
             _ => "all".to_string(),
         };
-        shell::MenuState { theme: self.env.cfg.s("theme", "auto").to_lowercase(), hover_bar: self.env.cfg.b("hoverBar", true), card_actions: self.env.cfg.b("cardActions", true), no_mouse: self.env.cfg.b("clickThrough", false), details: self.env.cfg.b("cardDetails", true), help: self.env.cfg.b("cardHelp", true), layouts: layouts::list(&self.env.cfg.v), light_sound: self.env.cfg.s("lightSound", "off").to_lowercase(), win_preview: self.env.cfg.s("windowsView", "icons") == "preview", auto_update: self.env.cfg.b("autoUpdate", false), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led, update: self.upd.as_ref().map(|u| u.0.clone()), far_empty: !self.order.iter().any(|(_, c)| *c as usize >= NCOL - 1) }
+        shell::MenuState { theme: self.env.cfg.s("theme", "auto").to_lowercase(), hover_bar: self.env.cfg.b("hoverBar", true), card_actions: self.env.cfg.b("cardActions", true), no_mouse: self.env.cfg.b("clickThrough", false), details: self.env.cfg.b("cardDetails", true), help: self.env.cfg.b("cardHelp", true), layouts: layouts::list(&self.env.cfg.v), light_sound: self.env.cfg.s("lightSound", "off").to_lowercase(), win_preview: self.env.cfg.s("windowsView", "icons") == "preview", rec_button: cards::rec::button_mode(&self.env.cfg), auto_update: self.env.cfg.b("autoUpdate", false), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led, update: self.upd.as_ref().map(|u| u.0.clone()), far_empty: !self.order.iter().any(|(_, c)| *c as usize >= NCOL - 1) }
     }
 
     /// true - віджет закривається
@@ -1636,6 +1636,10 @@ impl App {
                 self.env.cfg.v["windowsView"] = serde_json::json!(if id == ID_WVIEW { "icons" } else { "preview" });
                 self.save();
             }
+            i if (ID_RECBTN..ID_RECBTN + 3).contains(&i) => {
+                self.env.cfg.v["recButton"] = serde_json::json!(cards::rec::BUTTON_MODES[i - ID_RECBTN]);
+                self.save();
+            }
             ID_AUTOUPD => {
                 let v = !self.env.cfg.b("autoUpdate", false);
                 self.env.cfg.v["autoUpdate"] = serde_json::json!(v);
@@ -1768,7 +1772,10 @@ impl App {
             let _ = GetCursorPos(&mut cur);
         }
         let (nx, ny) = (d.pos0.0 + cur.x - d.cur0.x, d.pos0.1 + cur.y - d.cur0.y);
-        let moved = d.moved || (cur.x - d.cur0.x).abs() > 3 || (cur.y - d.cur0.y).abs() > 3;
+        // простий клік із тремтінням миші не має зсувати віджет до сітки
+        if !d.moved && (cur.x - d.cur0.x).abs() <= 3 && (cur.y - d.cur0.y).abs() <= 3 {
+            return;
+        }
         let mi = self.mon_at(cur);
         let wa = self.mons[mi].wa;
         let (mut rx, mut ry) = ((nx - wa.left) as f64, (ny - wa.top) as f64);
@@ -1799,9 +1806,23 @@ impl App {
         self.main_mon = mi;
         self.anchor = (wa.left + rx as i32, wa.top + ry as i32);
         if let Some(d) = &mut self.drag {
-            d.moved = moved;
+            d.moved = true;
         }
         unsafe { self.present(None) };
+    }
+
+    /// Кнопку миші відпустили там, де ми цього не побачили (вікно UAC, Alt+Tab, повз віджет): завершуємо розпочате
+    fn release_lost(&mut self) {
+        self.pending_menu = false;
+        self.act_down = None;
+        let slider = self.slider_drag.take();
+        if let Some(s) = slider {
+            self.cards[s.0].drag_end(&mut self.env);
+        }
+        if self.cdrag.take().is_some() || slider.is_some() {
+            self.render();
+        }
+        self.drag_end();
     }
 
     fn drag_end(&mut self) {
@@ -1972,6 +1993,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     let handled = APP.with(|cell| -> Option<LRESULT> {
         let mut g = cell.try_borrow_mut().ok()?;
         let app = g.as_mut()?;
+        if msg == WM_MOUSEMOVE && wp.0 & 1 == 0 {
+            app.release_lost(); // MK_LBUTTON немає, а перетягування ще триває
+        }
         match msg {
             WM_TIMER => {
                 app.peek_tick();
@@ -2157,6 +2181,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         app.card_hover = None;
                         app.undo = Some((key, name, Instant::now()));
                         app.save();
+                        app.render(); // картка зникає одразу, а не з наступною секундою
                     } else if app.hit(lp) == Some(d) {
                         let key = app.cards[d.0].key();
                         if let Some(a) = actions::for_card(&key, &app.env).get((d.1 - 9000) as usize) {
@@ -2178,6 +2203,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     app.render();
                 }
                 app.drag_end();
+                Some(LRESULT(0))
+            }
+            // вихід із Windows: запис екрана треба встигнути завершити, тож просимо систему зачекати
+            WM_QUERYENDSESSION => {
+                if app.cards.iter().any(|c| c.key() == "rec" && c.busy()) {
+                    let _ = windows::Win32::System::Shutdown::ShutdownBlockReasonCreate(hwnd, w!("Зберігаю запис екрана"));
+                }
+                Some(LRESULT(1))
+            }
+            WM_ENDSESSION => {
+                if wp.0 != 0 {
+                    for i in 0..app.cards.len() {
+                        app.cards[i].shutdown(&app.env);
+                    }
+                }
+                let _ = windows::Win32::System::Shutdown::ShutdownBlockReasonDestroy(hwnd);
                 Some(LRESULT(0))
             }
             shell::WM_TRAY => {

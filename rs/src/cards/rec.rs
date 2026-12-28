@@ -95,6 +95,14 @@ fn read_cfg(cfg: &crate::cfg::Cfg) -> Ini {
     }
 }
 
+/// recButton: що робить кнопка, яка з'являється після запису
+pub const BUTTON_MODES: [&str; 3] = ["open", "copy", "both"];
+
+pub fn button_mode(cfg: &crate::cfg::Cfg) -> usize {
+    let m = cfg.s("recButton", "open").to_lowercase();
+    BUTTON_MODES.iter().position(|x| *x == m).unwrap_or(0)
+}
+
 /// Справжня «Відео» Windows (FOLDERID_Videos, може бути переміщена на інший диск); запасний варіант - %USERPROFILE%\Videos
 fn videos_dir() -> String {
     unsafe {
@@ -859,6 +867,8 @@ impl Rec {
     fn resume(&mut self) {
         match self.spawn_all() {
             Ok(()) => {
+                self.msg.clear();
+                self.msg_bad = false;
                 self.since = Some(Instant::now());
                 self.st = St::Rec;
             }
@@ -906,16 +916,27 @@ impl Rec {
         });
     }
 
-    /// відкриває щойно записане відео у плеєрі за замовчуванням; значок зникає, таймер скидається
-    fn open_last(&mut self) {
-        if let Some(f) = self.last_file.take() {
-            if f.is_file() {
-                let _ = Command::new("cmd").args(["/C", "start", ""]).arg(&f).creation_flags(NO_WINDOW).spawn();
+    /// Кнопка після запису: відкрити відео у типовому плеєрі (тоді кнопка зникає), скопіювати повний шлях (кнопка лишається) або те й те
+    fn use_last(&mut self, mode: usize) {
+        let Some(f) = self.last_file.clone().filter(|f| f.is_file()) else {
+            self.last_file = None;
+            self.msg = "Файл уже не існує".into();
+            self.msg_bad = true;
+            return;
+        };
+        let copied = mode == 0 || crate::shell::copy_text(&f.to_string_lossy());
+        self.msg_bad = !copied;
+        self.msg = match (mode, copied) {
+            (0, _) => String::new(),
+            (_, true) => "Шлях скопійовано".into(),
+            _ => "Буфер обміну зайнятий".into(),
+        };
+        if mode != 1 {
+            crate::shell::open_path(&f);
+            if copied {
+                self.last_file = None;
             }
         }
-        self.acc = Duration::ZERO;
-        self.msg.clear();
-        self.msg_bad = false;
     }
 
     fn open_dir(&self) {
@@ -1036,9 +1057,12 @@ impl Card for Rec {
                 env.toast.push(("Запис завершено".into(), files));
             }
             Err(e) => {
-                self.msg = e.clone();
+                // ffmpeg упав сам: його власна причина корисніша за «файл не створено»
+                if !self.msg_bad {
+                    self.msg = e;
+                }
                 self.msg_bad = true;
-                env.toast.push(("Запис не вдався".into(), e));
+                env.toast.push(("Запис не вдався".into(), self.msg.clone()));
             }
         }
         env.log(&format!("rec: {}", self.msg));
@@ -1088,7 +1112,11 @@ impl Card for Rec {
                 St::Paused => self.resume(),
                 _ => {}
             },
-            302 if matches!(self.st, St::Rec | St::Paused) => self.stop(env),
+            302 if matches!(self.st, St::Rec | St::Paused) => {
+                self.msg.clear(); // невдале продовження після паузи не робить збережений запис невдалим
+                self.msg_bad = false;
+                self.stop(env);
+            }
             303 if self.can_audio() => {
                 self.mic = !self.mic;
                 self.sync_ctrl();
@@ -1113,7 +1141,7 @@ impl Card for Rec {
                 }
                 self.sync_ctrl();
             }
-            304 if self.st == St::Idle => self.open_last(),
+            304 if self.st == St::Idle => self.use_last(button_mode(&env.cfg)),
             305 if self.st == St::Idle => self.open_dir(),
             10..=19 if self.st == St::Idle => {
                 let i = (id - 10) as usize;
@@ -1129,12 +1157,12 @@ impl Card for Rec {
         let (col, sub) = match self.st {
             St::Idle => ("#B3C0CD", if self.msg.is_empty() { "Готовий".to_string() } else { self.msg.clone() }),
             St::Rec => ("#FF5A4D", "Запис".to_string()),
-            St::Paused => ("#FFB547", "На паузі".to_string()),
+            St::Paused => ("#FFB547", if self.msg_bad { self.msg.clone() } else { "На паузі".to_string() }),
             St::Finishing => ("#47A8FF", "Зберігаю…".to_string()),
         };
         let txt = if secs >= 3600 { format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60) } else { format!("{:02}:{:02}", secs / 60, secs % 60) };
         let disp = T::new(24.0).light().c(col).center();
-        let subc = if self.msg_bad && self.st == St::Idle { "#FF8A80" } else { "#8FA3B5" };
+        let subc = if self.msg_bad && matches!(self.st, St::Idle | St::Paused) { "#FF8A80" } else { "#8FA3B5" };
         let subt = T::new(9.0).c(subc).op(0.85).center();
         let pill = T::new(9.5).semi();
         let y_disp = -2.0;
@@ -1288,7 +1316,7 @@ impl Card for Rec {
                 };
                 side("\u{E8B7}", 305, x - 6.0 - bwid, cv);
                 if self.last_file.as_ref().map_or(false, |f| f.is_file()) {
-                    side("\u{E714}", 304, x + rec_w + 6.0, cv);
+                    side(if button_mode(&env.cfg) == 1 { "\u{E8C8}" } else { "\u{E714}" }, 304, x + rec_w + 6.0, cv);
                 }
             }
             x += rec_w + 6.0;

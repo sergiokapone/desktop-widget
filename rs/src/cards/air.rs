@@ -17,6 +17,7 @@ pub struct Air {
     uv_col: &'static str,
     model: Option<(f64, f64, f64)>, // aqi, pm2.5, pm10 з моделі
     eco: Option<(f64, f64, usize)>, // pm2.5, pm10 (медіана), кількість станцій
+    eco_at: Option<DateTime<Local>>, // коли датчики відповіли востаннє
 }
 
 /// піддіапазон EAQI (2023) за концентрацією: лінійно між межами 0/20/40/60/80/100
@@ -41,7 +42,7 @@ fn km(a: (f64, f64), b: (f64, f64)) -> f64 {
 }
 
 fn median(v: &mut Vec<f64>) -> f64 {
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v.sort_by(f64::total_cmp);
     let n = v.len();
     if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
 }
@@ -68,7 +69,7 @@ impl Air {
     }
 
     pub fn new() -> Air {
-        Air { next: None, num: "--".into(), word: String::new(), col: "#F2F5F8", pm: String::new(), src: String::new(), uv: String::new(), uv_col: "#F2F5F8", model: None, eco: None }
+        Air { next: None, num: "--".into(), word: String::new(), col: "#F2F5F8", pm: String::new(), src: String::new(), uv: String::new(), uv_col: "#F2F5F8", model: None, eco: None, eco_at: None }
     }
 }
 
@@ -96,6 +97,9 @@ impl Card for Air {
         let Ok(t) = res else {
             if sub.is_empty() {
                 self.next = Some(env.now + chrono::Duration::seconds(60));
+            } else if self.eco_at.map_or(false, |t| (env.now - t).num_minutes() > 180) {
+                self.eco = None; // датчики давно мовчать: краще свіжа модель, ніж старі числа
+                self.show();
             }
             return;
         };
@@ -125,7 +129,7 @@ impl Card for Air {
                     near.push((d, p25, val("PM10")));
                 }
             }
-            near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
             near.truncate(5);
             if near.is_empty() {
                 self.eco = None;
@@ -135,6 +139,7 @@ impl Card for Air {
                 let m25 = median(&mut p25);
                 let m10 = if p10.is_empty() { m25 } else { median(&mut p10) };
                 self.eco = Some((m25, m10, near.len()));
+                self.eco_at = Some(env.now);
                 env.log(&format!("air: {} станцій у {radius} км, PM2.5 {m25:.1}, PM10 {m10:.1}", near.len()));
             }
             self.show();
@@ -170,7 +175,7 @@ impl Card for Air {
         let num_h = cv.line_h(&tn) - 6.0; // Margin -4 зверху, -2 знизу
         let st_h = cv.line_h(&cat) + cv.line_h(&word);
         let top_h = num_h.max(st_h);
-        let pm_h = if self.pm.is_empty() { cv.line_h(&pm) } else { cv.line_h(&pm) };
+        let pm_h = cv.line_h(&pm);
         let total = top_h + 2.0 + pm_h + 1.0 + cv.line_h(&uv);
         if cv.dry {
             return total;

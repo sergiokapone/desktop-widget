@@ -235,7 +235,8 @@ pub fn ics_events(text: &str, from: NaiveDate, days: i64) -> Vec<Ev> {
                 rule_day(day0, r, d) && !e.ex.contains(&d) && !moved.contains(&(e.uid.as_str(), d))
             } else if st.all_day {
                 let end_d = match e.end {
-                    Some(e) if e.all_day => e.dt.date(),
+                    // деякі календарі пишуть DTEND того самого дня: подія все одно триває щонайменше день
+                    Some(e) if e.all_day => e.dt.date().max(day0 + Duration::days(1)),
                     _ => day0 + Duration::days(1),
                 };
                 d >= day0 && d < end_d
@@ -327,6 +328,13 @@ mod tests {
         assert_eq!(dates(&series("20260131", "FREQ=MONTHLY;BYMONTHDAY=-1"), "2026-01-01", 60), ["01-31", "02-28"]);
         assert_eq!(dates(&series("20260131", "FREQ=MONTHLY;COUNT=2"), "2026-01-01", 200), ["01-31", "03-31"]);
         assert_eq!(dates(&series("20250115", "FREQ=YEARLY"), "2026-01-01", 60), ["01-15"]);
+    }
+
+    #[test]
+    fn all_day_span() {
+        let e = |end: &str| format!("BEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20260110\r\nDTEND;VALUE=DATE:{end}\r\nSUMMARY:x\r\nEND:VEVENT\r\n");
+        assert_eq!(dates(&e("20260112"), "2026-01-01", 28), ["01-10", "01-11"]);
+        assert_eq!(dates(&e("20260110"), "2026-01-01", 28), ["01-10"]);
     }
 
     #[test]

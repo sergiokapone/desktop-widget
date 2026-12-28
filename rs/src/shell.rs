@@ -124,6 +124,44 @@ pub fn open_path(p: &std::path::Path) {
     }
 }
 
+/// Кладе текст у буфер обміну; false, якщо буфер зайнятий іншою програмою
+pub fn copy_text(s: &str) -> bool {
+    use windows::Win32::System::DataExchange::*;
+    use windows::Win32::System::Memory::*;
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    let w = wide(s);
+    unsafe {
+        // буфер на мить може тримати інша програма (менеджер буфера): кілька коротких спроб
+        if !(0..5).any(|i| {
+            if i > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            OpenClipboard(None).is_ok()
+        }) {
+            return false;
+        }
+        let ok = (|| -> windows::core::Result<()> {
+            let h = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2)?;
+            let p = GlobalLock(h) as *mut u16;
+            if p.is_null() {
+                let _ = GlobalFree(Some(h));
+                return Err(windows::core::Error::from_win32());
+            }
+            std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+            let _ = GlobalUnlock(h);
+            // після вдалого SetClipboardData пам'яттю володіє система
+            if let Err(e) = EmptyClipboard().and_then(|_| SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(h.0))).map(|_| ())) {
+                let _ = GlobalFree(Some(h));
+                return Err(e);
+            }
+            Ok(())
+        })()
+        .is_ok();
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
 /// Відкриває URL, програму або токен (taskmgr, explorer); без очікування
 pub fn open_target(t: &str) {
     let t = t.to_string();
@@ -413,6 +451,7 @@ pub struct MenuState {
     pub led_mode: String,
     pub light_sound: String, // lightSound: off | beep | voice | файл .wav
     pub win_preview: bool,   // windowsView: icons | preview
+    pub rec_button: usize,   // recButton: 0 open | 1 copy | 2 both
     pub auto_update: bool,
     pub layouts: Vec<(String, bool)>, // збережені розташування і чи воно зараз діє
     pub update: Option<String>, // версія, яка чекає встановлення
@@ -446,6 +485,7 @@ pub const ID_AUTOUPD: usize = 16;
 pub const ID_LAY_SAVE: usize = 17;
 pub const ID_LSND: usize = 220; // 220 вимкнено, 221 гудок, 222 голос
 pub const ID_WVIEW: usize = 230; // 230 значки, 231 перегляд
+pub const ID_RECBTN: usize = 240; // 240 відкрити відео, 241 скопіювати шлях, 242 обидві дії
 pub const ID_LAY: usize = 800; // + індекс: перейти на збережене розташування
 pub const ID_LAY_DEL: usize = 850; // + індекс: видалити
 pub const HELP_URL: &str = "https://github.com/sergiokapone/desktop-widget/blob/main/HELP.md";
@@ -701,6 +741,13 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         add(wv, ID_WVIEW, "Значки", !st.win_preview);
         add(wv, ID_WVIEW + 1, "Одне вікно на всю картку", st.win_preview);
         sub(cm, wv, "Вікна");
+        let rb = CreatePopupMenu().unwrap();
+        for (i, name) in ["Відкриває відео", "Копіює шлях до файлу", "Відкриває відео й копіює шлях"].iter().enumerate() {
+            add(rb, ID_RECBTN + i, name, st.rec_button == i);
+        }
+        let rm = CreatePopupMenu().unwrap();
+        sub(rm, rb, "Кнопка після запису");
+        sub(cm, rm, "Запис екрана");
         sub(m, cm, "Налаштування карток");
         add(m, ID_LOCK, "Заблокувати позицію", st.locked);
         add(m, ID_AUTOSTART, "Автозапуск з Windows", autostart_on());

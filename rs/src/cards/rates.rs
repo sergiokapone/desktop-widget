@@ -111,7 +111,8 @@ impl Card for Rates {
                 }
                 Ok(Value::Object(out).to_string())
             });
-            env.spawn("rates|", || {
+            let ccs = env.cfg.strs("rates");
+            env.spawn("rates|", move || {
                 let a = crate::card::agent().get("https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?json").call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
                 let mut cur: Value = serde_json::from_str(&a).map_err(|e| e.to_string())?;
                 let mut next_v = Value::Null;
@@ -137,7 +138,8 @@ impl Card for Rates {
                         let Some(p) = crate::card::agent().get(&url).call().ok().and_then(|r| r.into_string().ok()).and_then(|s| serde_json::from_str::<Value>(&s).ok()).filter(|v| v.as_array().map_or(false, |a| !a.is_empty())) else { break };
                         hist.push(p);
                         // досить, коли кожна позиція вже має день з іншим курсом
-                        let all = cur.as_array().map_or(true, |ca| ca.iter().all(|c| hist.iter().any(|h| h.as_array().and_then(|ha| find(ha, c["cc"].as_str().unwrap_or(""))).map_or(false, |x| jv_f(&x["rate"]) != jv_f(&c["rate"])))));
+                        // (лише вибрані: деякі валюти НБУ не міняє тижнями, і через них завжди було 10 запитів)
+                        let all = cur.as_array().map_or(true, |ca| ca.iter().filter(|c| ccs.iter().any(|x| c["cc"] == x.as_str())).all(|c| hist.iter().any(|h| h.as_array().and_then(|ha| find(ha, c["cc"].as_str().unwrap_or(""))).map_or(false, |x| jv_f(&x["rate"]) != jv_f(&c["rate"])))));
                         if all { break }
                     }
                 }

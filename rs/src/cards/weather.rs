@@ -62,6 +62,13 @@ fn hours(j: &Value, utc: NaiveDateTime) -> Vec<Hour> {
         .collect()
 }
 
+/// Шкала кривої температури: не вужча за 8°, інакше коливання в пів градуса розтягувалось на всю висоту, а підписи (цілі градуси) були однакові
+fn temp_scale(hs: &[Hour]) -> (f64, f64) {
+    let (lo, hi) = hs.iter().fold((f64::MAX, f64::MIN), |a, h| (a.0.min(h.temp), a.1.max(h.temp)));
+    let add = ((8.0 - (hi - lo)) / 2.0).max(0.0);
+    (lo - add, hi + add)
+}
+
 impl Weather {
     pub fn new(env: &Env) -> Weather {
         // кеш власний, а якщо його ще нема - беремо кеш старого віджета, щоб картка не була порожньою до першого завантаження
@@ -115,27 +122,32 @@ impl Card for Weather {
     fn wide(&self, env: &Env) -> bool {
         env.horiz
     }
-    /// Найближчі 24 години: значки, крива температури й стовпчики ймовірності опадів
+    /// Найближчі 24 години: значки, підписана крива температури й підписані стовпчики ймовірності опадів
     fn details(&self, cv: &mut Cv, w: f32, env: &Env) -> f32 {
         let Some(hs) = self.j.as_ref().map(|j| hours(j, env.now.with_timezone(&chrono::Utc).naive_utc())).filter(|h| h.len() >= 6) else { return 0.0 };
         let pmax = hs.iter().map(|h| h.prob).fold(0.0, f64::max);
-        let (y_ico, y_cur, h_cur) = (19.0f32, 54.0f32, 38.0f32);
-        let y_pr = y_cur + h_cur + 8.0;
-        let h_pr = if pmax > 0.0 { 36.0 } else { 0.0 };
+        let (y_cap, y_ico, y_cur, h_cur) = (16.0f32, 29.0f32, 64.0f32, 38.0f32);
+        let y_pr = y_cur + h_cur + 7.0;
+        let h_pr = if pmax > 0.0 { 40.0 } else { 0.0 };
         let y_ax = y_pr + h_pr;
         let total = y_ax + 12.0;
         if cv.dry {
             return total;
         }
         cv.text(&T::new(11.0).semi().c("#F2F5F8"), &format!("Найближчі {} год", hs.len() - 1), 0.0, 0.0, w);
-        let pt = T::new(9.0).c("#7EC3FF").right();
-        cv.text(&pt, &if pmax > 0.0 { format!("опади: до {}%", num(pmax, 0, true)) } else { "без опадів".into() }, 0.0, 2.0, w);
+        let cap = T::new(9.0);
+        cv.text(&cap.clone().c("#FFB547"), "Температура, °C", 0.0, y_cap, w);
+        let rain = cap.c("#7EC3FF");
+        if pmax > 0.0 {
+            cv.text(&rain, &format!("Імовірність опадів, до {}%", num(pmax, 0, true)), 0.0, y_pr, w);
+        } else {
+            cv.text(&rain.right(), "без опадів", 0.0, y_cap, w);
+        }
         let m = 9.0; // поля, щоб крайні підписи не обрізались
         let step = (w - 2.0 * m) / (hs.len() - 1) as f32;
         let px = |i: usize| m + i as f32 * step;
-        let (lo, hi) = hs.iter().fold((f64::MAX, f64::MIN), |a, h| (a.0.min(h.temp), a.1.max(h.temp)));
-        let rng = (hi - lo).max(1.0);
-        let py = |t: f64| y_cur + h_cur * (1.0 - ((t - lo) / rng) as f32);
+        let (lo, hi) = temp_scale(&hs);
+        let py = |t: f64| y_cur + h_cur * (1.0 - ((t - lo) / (hi - lo)) as f32);
         let ic = T::new(12.0).sym().center();
         let tt = T::new(9.0).semi().c("#F2F5F8").center();
         let ax = T::new(8.5).c("#9FB6CC").center();
@@ -155,7 +167,7 @@ impl Card for Weather {
         cv.polyline(&pts, hex("#FFB547"), 1.6);
         if h_pr > 0.0 {
             for (i, h) in hs.iter().enumerate() {
-                let bh = (h.prob / 100.0) as f32 * (h_pr - 12.0);
+                let bh = (h.prob / 100.0) as f32 * (h_pr - 14.0);
                 if bh > 0.0 {
                     cv.rect(px(i) - step * 0.36, y_ax - bh, step * 0.72, bh, 1.0, hex("#5AAEFF"));
                 }
@@ -271,13 +283,22 @@ impl Card for Weather {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn next_day_by_hours() {
         let time: Vec<String> = (0..48).map(|h| format!("2026-12-{}T{:02}:00", 26 + h / 24, h % 24)).collect();
         let j = serde_json::json!({ "utc_offset_seconds": 7200, "hourly": { "time": time, "temperature_2m": vec![1.5; 48], "precipitation_probability": vec![10; 48], "weather_code": vec![3; 48], "is_day": vec![1; 48] } });
         let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 26).unwrap().and_hms_opt(9, 40, 0).unwrap();
-        let h = super::hours(&j, now);
+        let h = hours(&j, now);
         assert_eq!((h.len(), h[0].at.format("%H:%M").to_string()), (25, "11:00".to_string()));
-        assert!(super::hours(&serde_json::json!({}), now).is_empty());
+        assert!(hours(&serde_json::json!({}), now).is_empty());
+    }
+
+    #[test]
+    fn scale_of_small_changes() {
+        let hs = |v: &[f64]| v.iter().map(|&temp| Hour { at: NaiveDateTime::default(), temp, prob: 0.0, code: 0, day: true }).collect::<Vec<_>>();
+        assert_eq!(temp_scale(&hs(&[-1.0, 1.0])), (-4.0, 4.0)); // майже рівно: шкала 8°
+        assert_eq!(temp_scale(&hs(&[-5.0, 7.0])), (-5.0, 7.0)); // великий розмах: на всю висоту
     }
 }

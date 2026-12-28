@@ -147,6 +147,7 @@ impl Card for LostFilm {
                 env.fetch_bin(&format!("lostfilm|img{}", it.poster), &format!("https://www.lostfilm.tv{}", it.poster));
             }
         }
+        self.imgs.retain(|p, _| sel.iter().any(|i| i.poster == *p)); // кожен постер - кілька МБ у пам'яті
         if self.sel.len() != sel.len() || self.day != day {
             self.idx = 0;
         }

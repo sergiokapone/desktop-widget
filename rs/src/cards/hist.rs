@@ -109,8 +109,10 @@ impl Card for Hist {
             if h > th + 0.5 {
                 let mut s = it.short.clone();
                 while cv.measure(&tt, &format!("{s}…"), w).1 > th + 0.5 && !s.is_empty() {
-                    let cut = s.rfind(' ').unwrap_or(s.len().saturating_sub(1));
-                    s.truncate(cut);
+                    match s.rfind(' ') {
+                        Some(cut) => s.truncate(cut),
+                        None => drop(s.pop()), // різати треба по символу, не по байту
+                    }
                 }
                 cv.text(&tt, &format!("{s}…"), 0.0, cv.line_h(&yt), w);
             } else {
