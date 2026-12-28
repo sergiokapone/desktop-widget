@@ -4,6 +4,26 @@ use crate::gfx::*;
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use serde_json::Value;
 
+/// Області й міста, які знає запасне джерело без ключа (і так само називає alerts.in.ua)
+pub const REGIONS: [&str; 26] = [
+    "м. Київ", "Вінницька область", "Волинська область", "Дніпропетровська область", "Донецька область", "Житомирська область",
+    "Закарпатська область", "Запорізька область", "Івано-Франківська область", "Київська область", "Кіровоградська область",
+    "Луганська область", "Львівська область", "Миколаївська область", "Одеська область", "Полтавська область", "Рівненська область",
+    "Сумська область", "Тернопільська область", "Харківська область", "Херсонська область", "Хмельницька область", "Черкаська область",
+    "Чернівецька область", "Чернігівська область", "Севастополь",
+];
+
+/// Область міста чи району, вписаного в alertRegion (пише вікно налаштувань); для іншого значення alertRegion не діє
+fn oblast_of(env: &Env, region: &str) -> Option<String> {
+    let o = env.cfg.get("alertOblast")?;
+    (o.get("region")?.as_str()? == region).then(|| o.get("oblast")?.as_str().map(str::to_string)).flatten()
+}
+
+/// Тривоги alerts.in.ua, що стосуються місця: саме воно, а також оголошені на всю його область
+fn own_alerts<'a>(all: &[&'a Value], names: &[String], oblast: Option<&str>) -> Vec<&'a Value> {
+    all.iter().copied().filter(|a| names.contains(&s(a, "location_title")) || oblast.map_or(false, |o| s(a, "location_title") == o)).collect()
+}
+
 pub struct Alert {
     lvl: u8, // 0 немає, 1 жовта, 2 червона
     state: String,
@@ -88,7 +108,7 @@ impl Card for Alert {
             } else if reg == "м. Київ" {
                 alts.push("Київ".into());
             }
-            let exact: Vec<&Value> = all.iter().copied().filter(|a| alts.contains(&s(a, "location_title"))).collect();
+            let exact = own_alerts(&all, &alts, oblast_of(env, &reg).as_deref());
             let sub_hits: Vec<&Value> = if exact.is_empty() { all.iter().copied().filter(|a| alts.contains(&s(a, "location_oblast"))).collect() } else { vec![] };
             let hits: &Vec<&Value> = if !exact.is_empty() { &exact } else { &sub_hits };
             if !hits.is_empty() {
@@ -115,7 +135,8 @@ impl Card for Alert {
                 }
             }
         } else {
-            let st = j.get("states").and_then(|x| x.get(&reg));
+            // без ключа є лише області: для міста беремо його область
+            let st = j.get("states").and_then(|x| x.get(&reg).or_else(|| x.get(oblast_of(env, &reg)?)));
             match st {
                 None => {
                     self.state = "Немає області".into();
@@ -185,5 +206,20 @@ impl Card for Alert {
         let h1 = cv.text(&t1, &state, 0.0, 0.0, w);
         let h2 = cv.text(&t2, &since, 0.0, h1, w);
         h1 + h2
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn city_gets_oblast_wide_alerts() {
+        let list = [json!({"location_title": "Львівська область"}), json!({"location_title": "Стрийський район", "location_oblast": "Львівська область"})];
+        let all: Vec<&Value> = list.iter().collect();
+        let names = vec!["м. Львів".to_string()];
+        assert!(own_alerts(&all, &names, None).is_empty());
+        assert_eq!(own_alerts(&all, &names, Some("Львівська область")).len(), 1);
     }
 }

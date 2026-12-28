@@ -63,6 +63,7 @@ struct State {
     start: Vec<(u16, String)>, // початкові значення всіх полів
     end: Vec<(u16, String)>,   // значення після «Зберегти»
     coords: Option<(f64, f64)>,
+    oblast: Option<(String, String)>, // (alertRegion, його область), якщо вписано не область
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -265,7 +266,20 @@ fn apply(c: &mut Value, start: &[(u16, String)], end: &[(u16, String)], coords: 
     any
 }
 
-fn geocode(city: &str) -> Result<(f64, f64), String> {
+/// Область з відповіді геокодера у тому вигляді, як її називають джерела тривог
+fn region_of(admin1: &str) -> Option<&'static str> {
+    let a = admin1.trim().to_lowercase();
+    let a = if a == "місто київ" { "м. київ".to_string() } else { a };
+    crate::cards::alert::REGIONS.iter().copied().find(|r| r.to_lowercase() == a)
+}
+
+struct Place {
+    lat: f64,
+    lon: f64,
+    region: Option<&'static str>,
+}
+
+fn geocode(city: &str) -> Result<Place, String> {
     let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(10)).build();
     let body = agent
         .get("https://geocoding-api.open-meteo.com/v1/search")
@@ -278,7 +292,9 @@ fn geocode(city: &str) -> Result<(f64, f64), String> {
         .map_err(|e| e.to_string())?;
     let j: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     let r = &j["results"][0];
-    r["latitude"].as_f64().zip(r["longitude"].as_f64()).ok_or_else(|| format!("Місто «{city}» не знайдено"))
+    let (lat, lon) = r["latitude"].as_f64().zip(r["longitude"].as_f64()).ok_or_else(|| format!("Місто «{city}» не знайдено"))?;
+    let ua = r["country_code"].as_str() == Some("UA");
+    Ok(Place { lat, lon, region: r["admin1"].as_str().filter(|_| ua).and_then(region_of) })
 }
 
 unsafe fn warn(h: HWND, text: &str) {
@@ -348,9 +364,31 @@ unsafe fn collect(h: HWND) -> bool {
     let city = val(&st.end, CITY).trim().to_string();
     if city != val(&st.start, CITY) && !city.is_empty() {
         match geocode(&city) {
-            Ok(c) => st.coords = Some(c),
+            Ok(p) => {
+                st.coords = Some((p.lat, p.lon));
+                // тривоги йдуть за містом, якщо їхнє поле не чіпали
+                if let (Some(r), true) = (p.region, val(&st.start, ALERT) == val(&st.end, ALERT)) {
+                    if let Some(x) = st.end.iter_mut().find(|x| x.0 == ALERT) {
+                        x.1 = r.to_string();
+                    }
+                }
+            }
             Err(e) => {
                 warn(h, &e);
+                return false;
+            }
+        }
+    }
+    // вписано не область зі списку: знаходимо її область, а заодно відсіюємо помилки в назві
+    let alert = val(&st.end, ALERT).trim().to_string();
+    st.oblast = None;
+    let listed = crate::cards::alert::REGIONS.contains(&alert.as_str()) || alert == "Київ";
+    let smaller = alert.ends_with("район") || alert.ends_with("громада");
+    if alert != val(&st.start, ALERT) && !alert.is_empty() && !listed && !smaller {
+        match geocode(alert.trim_start_matches("м.").trim()) {
+            Ok(Place { region: Some(r), .. }) => st.oblast = Some((alert, r.to_string())),
+            _ => {
+                warn(h, "Тривога: такого міста не знайдено. Виберіть область зі списку або впишіть місто точно.");
                 return false;
             }
         }
@@ -367,6 +405,10 @@ unsafe extern "system" fn dlg_proc(h: HWND, m: u32, w: WPARAM, _: LPARAM) -> isi
                     let mut t = crate::shell::wide(it);
                     SendDlgItemMessageW(h, id as i32, CB_ADDSTRING, WPARAM(0), LPARAM(PWSTR(t.as_mut_ptr()).0 as isize));
                 }
+            }
+            for it in crate::cards::alert::REGIONS {
+                let mut t = crate::shell::wide(it);
+                SendDlgItemMessageW(h, ALERT as i32, CB_ADDSTRING, WPARAM(0), LPARAM(PWSTR(t.as_mut_ptr()).0 as isize));
             }
             for (id, s) in &start {
                 if *id == THEME || *id == GLASSC {
@@ -464,12 +506,16 @@ fn template() -> Vec<u32> {
         (REGION, "Світло: область", edit),
         (QUEUE, "Світло: черга (5.1)", edit),
         (CHANNEL, "Світло: Telegram-канал", edit),
-        (ALERT, "Тривога: місто чи область", edit),
+        (ALERT, "Тривога (за містом)", edit),
         (TOKEN, "Токен alerts.in.ua", edit | ES_PASSWORD as u32),
     ];
     for (id, label, style) in rows {
         d.item(0, [lx, y + 2, lw, 10], 0xFFFF, STATIC, label);
-        d.item(style, [x, y, cw, 13], id, EDIT, "");
+        if id == ALERT {
+            d.item(tab | WS_VSCROLL.0 | (CBS_DROPDOWN | CBS_AUTOHSCROLL) as u32, [x, y, cw, 140], id, COMBO, "");
+        } else {
+            d.item(style, [x, y, cw, 13], id, EDIT, "");
+        }
         y += 17;
     }
     d.item(0, [lx, y + 2, lw, 30], 0xFFFF, STATIC, "Календарі: посилання iCal, по одному в рядку");
@@ -541,7 +587,11 @@ pub fn run(path: &Path) -> Result<bool, String> {
     }
     // читаємо файл заново: поки вікно було відкрите, його міг змінити віджет чи редактор
     let mut cfg = Cfg::load(path);
-    let any = apply(&mut cfg.v, &st.start, &st.end, st.coords);
+    let mut any = apply(&mut cfg.v, &st.start, &st.end, st.coords);
+    if let Some((region, oblast)) = &st.oblast {
+        cfg.v["alertOblast"] = json!({ "region": region, "oblast": oblast });
+        any = true;
+    }
     if any {
         cfg.save()?; // віджет перезапуститься сам, попередній вигляд тримається до того
     } else {
@@ -553,6 +603,14 @@ pub fn run(path: &Path) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geocoder_regions() {
+        assert_eq!(region_of("Місто Київ"), Some("м. Київ"));
+        assert_eq!(region_of("Львівська Область"), Some("Львівська область"));
+        assert_eq!(region_of("Івано-Франківська область"), Some("Івано-Франківська область"));
+        assert_eq!(region_of("Mazovia"), None);
+    }
 
     #[test]
     fn only_changed_fields_are_written() {
