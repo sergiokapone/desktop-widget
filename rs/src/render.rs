@@ -22,12 +22,14 @@ impl App {
         self.ensure_surface(wpx, hpx);
         self.cv.s = s;
         self.cv.hover = self.hover;
+        self.cv.pal = self.palette();
         let light = self.light();
+        let pale = light || self.cv.pal.map_or(false, |p| p.is_light()); // світле тло: слабша тінь
         // cardShadow: "off" | "light" (типово) | "normal" - м'яка тінь із шарів зі зростаючим розсіюванням
         let (shadow_n, shadow_a): (i32, u8) = match self.env.cfg.s("cardShadow", "light").to_lowercase().as_str() {
             "off" | "false" | "none" => (0, 0),
-            "normal" | "strong" => (7, if light { 9 } else { 14 }),
-            _ => (6, if light { 5 } else { 8 }),
+            "normal" | "strong" => (7, if pale { 9 } else { 14 }),
+            _ => (6, if pale { 5 } else { 8 }),
         };
         let (ml, mt, mr, mb) = if shadow_n > 0 {
             let emax = (shadow_n - 1) as f32 * 0.9;
@@ -40,6 +42,9 @@ impl App {
         for p in placed.iter().filter(|p| !p.ch.plain) {
             key.extend([p.x, p.y, p.w, p.h, p.ch.border].map(f32::to_bits));
             key.extend([self.cards[p.idx].warn() as u32, p.ch.bg.is_some() as u32, u32::from_le_bytes(p.ch.bg.unwrap_or([0; 4]))]);
+        }
+        if let Some(p) = self.cv.pal {
+            key.extend([p.bg, p.text, p.accent].map(u32::from_le_bytes));
         }
         let same_base = key == self.base_key && self.base.len() == self.cv.pm.data().len();
         let part = self.part.take().filter(|&pi| same_base && self.can_partial(pi, &placed, wpx, hpx, s));
@@ -100,7 +105,7 @@ impl App {
             self.cv.ox = 0.0;
             self.cv.oy = 0.0;
             self.cv.card = usize::MAX;
-            self.cv.light = false;
+            self.cv.chrome_colors();
             self.cv.rect(0.0, 0.0, gw, hl, 10.0, hex(if hot { "#3347A8FF" } else { "#1247A8FF" }));
             self.cv.rect_line(0.0, 0.0, gw, hl, 10.0, hex(if hot { "#9AD0FF" } else { "#6647A8FF" }), if hot { 2.0 } else { 1.0 });
             let gt = T::new(10.5).semi().c("#9AD0FF").center().wrap();
@@ -112,7 +117,7 @@ impl App {
                 continue;
             }
             if !p.ch.plain {
-                self.cv.light = false;
+                self.cv.chrome_colors();
                 self.cv.ox = 0.0;
                 self.cv.oy = 0.0;
                 if let Some(k) = self.cards[p.idx].pulse().filter(|_| !self.edit) {
@@ -130,7 +135,7 @@ impl App {
                 continue;
             }
             let (cx, cy) = (p.x + p.ch.border + p.ch.pad[0], p.y + p.ch.border + p.ch.pad[1]);
-            self.cv.light = light && self.cards[p.idx].themed();
+            self.cv.recolor = (light || self.cv.pal.is_some()) && self.cards[p.idx].themed();
             if let Some(t) = &p.title {
                 self.cv.ox = cx;
                 self.cv.oy = cy;
@@ -144,7 +149,7 @@ impl App {
             self.cv.card = p.idx;
             self.cards[p.idx].content(&mut self.cv, p.content_w, &self.env);
         }
-        self.cv.light = false;
+        self.cv.chrome_colors();
         if let Some((fi, t0)) = self.flash {
             let e = t0.elapsed().as_millis() as f32;
             if e < 1500.0 {
@@ -255,19 +260,19 @@ impl App {
         for p in placed {
             let warn = self.cards[p.idx].warn();
             if !p.ch.plain {
-                self.cv.light = false;
+                self.cv.chrome_colors();
                 let bg = match (p.ch.bg, light) {
                     (Some(c), false) => c,
                     // власний фон (тривога) у світлій темі: пастельний відтінок того ж кольору
                     (Some(c), true) => [(255.0 - (255.0 - c[0] as f32) * 0.22) as u8, (255.0 - (255.0 - c[1] as f32) * 0.22) as u8, (255.0 - (255.0 - c[2] as f32) * 0.22) as u8, 0xE0],
                     (None, false) => {
                         let mut c = hex("#121C27");
-                        c[3] = ga;
+                        c[3] = if self.cv.pal.map_or(false, |p| p.is_light()) { ga.saturating_add(30) } else { ga };
                         c
                     }
                     (None, true) => {
                         let mut c = hex("#F6F8FB");
-                        c[3] = ga.max(0xE6);
+                        c[3] = ga.saturating_add(30);
                         c
                     }
                 };

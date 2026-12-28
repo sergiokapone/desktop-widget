@@ -1300,9 +1300,9 @@ impl Card for Rec {
         if rec_w > 0.0 {
             let hov = cv.hov(300);
             cv.rect(x, by, rec_w, btn_h, btn_h / 2.0, hex(if hov { "#FFE5564A" } else { "#FFCF3D33" }));
-            let light = std::mem::replace(&mut cv.light, false); // біла крапка на червоному в обох темах
+            let light = std::mem::replace(&mut cv.recolor, false); // біла крапка на червоному в обох темах
             cv.rect(x + rec_w / 2.0 - 5.0, by + btn_h / 2.0 - 5.0, 10.0, 10.0, 5.0, hex("#FFFFFFFF"));
-            cv.light = light;
+            cv.recolor = light;
             cv.hit(x, by, rec_w, btn_h, 300);
             if env.cfg.b("cardActions", true) {
                 let it = T::new(15.0).mdl();

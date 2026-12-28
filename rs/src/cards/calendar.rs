@@ -96,13 +96,15 @@ impl Card for Calendar {
             self.marks = env.agenda.range(start, 42).iter().map(|e| e.date).collect();
             self.marks_for = Some((start, env.agenda.ver));
         }
+        // напис поверх виділення «сьогодні»: у власній палітрі контрастний до акценту
+        let on_today = if cv.pal.map_or(false, |p| p.on_accent()[0] < 128) { "#14181D" } else { "#FFFFFF" };
         for i in 0..42 {
             let d = start + CDur::days(i);
             let (col, row) = ((i % 7) as f32, (i / 7 + 1) as f32);
             let in_month = d.month() == view.month();
             let today = d == now;
             let c = if today {
-                "#FFFFFF"
+                on_today
             } else if !in_month {
                 "#5D6C7A"
             } else if d.weekday().num_days_from_monday() >= 5 {
@@ -123,15 +125,15 @@ impl Card for Calendar {
                 let pad = ((cell_h - if hz { 0.0 } else { 2.0 } - (db - dt)) / 2.0 * cv.s).round() / cv.s;
                 cv.rect(x + 1.0, dt - pad, cw - 2.0, db - dt + 2.0 * pad, 4.0, hex("#2B7FD8"));
             }
-            // сьогодні: біла цифра на синьому в обох темах (світла тема інакше зробила б її чорною)
-            let light = cv.light;
-            cv.light = light && !today;
+            // сьогодні: цифра на виділенні не перефарбовується (інакше світла тема зробила б білу чорною)
+            let recolor = cv.recolor;
+            cv.recolor = recolor && !today;
             cv.text(&t, &d.day().to_string(), x, ty, cw);
             if self.marks.contains(&d) {
-                let dot = if today { "#FFFFFF" } else if in_month { "#FFB547" } else { "#80FFB547" };
+                let dot = if today { on_today } else if in_month { "#FFB547" } else { "#80FFB547" };
                 cv.circle(x + cw / 2.0, db + 2.3, 1.2, hex(dot));
             }
-            cv.light = light;
+            cv.recolor = recolor;
         }
         if let Some(e) = next {
             cv.rect(2.0, grid_h + 2.0, w - 4.0, 1.0, 0.0, hex("#30FFFFFF"));

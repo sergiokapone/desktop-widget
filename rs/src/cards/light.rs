@@ -173,11 +173,11 @@ fn day_block(cv: &mut Cv, x: f32, y: f32, w: f32, title: &str, segs: &[&'static 
         }
         a = b;
     }
-    let light = std::mem::replace(&mut cv.light, false); // поділки темні в обох темах
+    let light = std::mem::replace(&mut cv.recolor, false); // поділки темні в обох темах
     for h in 1..24 {
         cv.rect(px(h as f32 * 2.0) - 0.4, y + y_bar, 0.8, h_bar, 0.0, hex(if h % 6 == 0 { "#70000000" } else { "#28000000" }));
     }
-    cv.light = light;
+    cv.recolor = light;
     if now.is_some() {
         cv.rect(px(cut) - 1.25, y + y_bar - 2.0, 2.5, h_bar + 4.0, 1.25, hex("#FFFFFF"));
     }

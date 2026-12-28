@@ -178,12 +178,110 @@ pub struct Cv {
     pub card: usize,
     pub hover: Option<(usize, i32)>,
     pub fill_h: f32,
-    pub light: bool, // світла тема: світлі нейтральні кольори інвертуються, насичені темнішають
+    pub recolor: bool, // перефарбовувати те, що малюється: у палітру pal, а без неї - у світлу тему
+    pub pal: Option<Pal>,
     pub fonts: Fonts,
     cache: HashMap<GlyphKey, GlyphBmp>,
     luts: HashMap<Col, Box<[f32; 256]>>, // покриття гліфа -> непрозорість, для кожного кольору тексту
     mask: Option<sk::Mask>,
     clip_px: Option<(i32, i32, i32, i32)>,
+}
+
+/// Меню «Тема»: значення ключа theme і підпис пункту
+pub const THEMES: [(&str, &str); 10] = [
+    ("auto", "Авто (як у Windows)"),
+    ("dark", "Темна"),
+    ("light", "Світла"),
+    ("ocean", "Океан"),
+    ("psm", "PSM"),
+    ("nord", "Nord"),
+    ("amber", "Графіт і бурштин"),
+    ("forest", "Ліс"),
+    ("paper", "Папір (світла)"),
+    ("custom", "Своя (themeColors)"),
+];
+
+/// Меню «Тема › Прозорість фону»: значення glassAlpha і підпис (200 - типове)
+pub const GLASS: [(i64, &str); 5] = [(255, "Непрозорий"), (230, "Щільний"), (200, "Типовий"), (160, "Прозорий"), (110, "Дуже прозорий")];
+
+/// Власна палітра: тло, текст, акцент. Усі кольори віджета задані для темної теми і переводяться в палітру під час малювання
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Pal {
+    pub bg: Col,
+    pub text: Col,
+    pub accent: Col,
+}
+
+fn lum(c: Col) -> f32 {
+    (0.30 * c[0] as f32 + 0.59 * c[1] as f32 + 0.11 * c[2] as f32) / 255.0
+}
+
+/// a + (b - a) * t, непрозорість від a
+fn mix(a: Col, b: Col, t: f32) -> Col {
+    let f = |i: usize| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round().clamp(0.0, 255.0) as u8;
+    [f(0), f(1), f(2), a[3]]
+}
+
+impl Pal {
+    pub fn preset(name: &str) -> Option<Pal> {
+        let (bg, text, accent) = match name {
+            "ocean" => ("#102A43", "#E6F1FB", "#4FC3F7"),
+            "psm" => ("#0E1621", "#DCE3EA", "#0078D4"),
+            "nord" => ("#2E3440", "#ECEFF4", "#88C0D0"),
+            "amber" => ("#1B1B1D", "#F1EFEA", "#FFB000"),
+            "forest" => ("#14231C", "#E8F1EA", "#6FD39A"),
+            "paper" => ("#F5EEDF", "#3B3126", "#9A4A1F"),
+            _ => return None,
+        };
+        Some(Pal { bg: hex(bg), text: hex(text), accent: hex(accent) })
+    }
+
+    pub fn is_light(&self) -> bool {
+        lum(self.bg) > 0.5
+    }
+
+    /// Колір напису поверх суцільного акценту
+    pub fn on_accent(&self) -> Col {
+        if lum(self.accent) > 0.5 { hex("#14181D") } else { hex("#FFFFFF") }
+    }
+
+    /// Колір темної теми -> колір палітри (непрозорість зберігається)
+    pub fn map(&self, c: Col) -> Col {
+        let (mx, mn) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+        if mx < 8 {
+            return c; // тіні лишаються чорними
+        }
+        let (l, chroma) = (lum(c), mx - mn);
+        let alpha = |mut o: Col| {
+            o[3] = c[3];
+            o
+        };
+        let bluish = c[2] == mx && c[1] > c[0];
+        if bluish && chroma >= 48 {
+            // синій акцент віджета: світліші відтінки тягнемо до кольору тексту, темніші - до тла
+            let o = if l > 0.64 {
+                mix(self.accent, self.text, ((l - 0.64) * 3.0).min(0.7))
+            } else if l < 0.38 {
+                mix(self.accent, self.bg, ((0.38 - l) * 3.0).min(0.8))
+            } else {
+                self.accent
+            };
+            return alpha(o);
+        }
+        if chroma < 48 {
+            // нейтральні: за яскравістю на відрізку від тла картки (#121C27) до основного тексту (#F2F5F8)
+            let t = ((l - 0.105) / 0.85).clamp(-0.2, 1.0);
+            return alpha(mix(self.bg, self.text, t));
+        }
+        // кольори стану (зелений, жовтий, червоний) лишаються; на світлому тлі темнішають, темні заливки стають пастельними
+        if !self.is_light() {
+            c
+        } else if l < 0.3 {
+            alpha(mix(self.bg, c, 0.22))
+        } else {
+            theme_col(c)
+        }
+    }
 }
 
 /// Колір для світлої теми: світлі нейтральні (текст, прозорі білі підкладки) -> темні; світлі насичені -> трохи темніші
@@ -260,7 +358,8 @@ impl Cv {
             card: 0,
             hover: None,
             fill_h: 0.0,
-            light: false,
+            recolor: false,
+            pal: None,
             fonts: Fonts::new(),
             cache: HashMap::new(),
             luts: HashMap::new(),
@@ -272,6 +371,17 @@ impl Cv {
         self.pm = sk::Pixmap::new(w.max(1), h.max(1)).unwrap();
         self.mask = None;
         self.clip_px = None;
+    }
+    fn shade(&self, c: Col) -> Col {
+        match (self.recolor, self.pal) {
+            (false, _) => c,
+            (true, Some(p)) => p.map(c),
+            (true, None) => theme_col(c),
+        }
+    }
+    /// Тло, рамки й накладки: у власній палітрі перефарбовуються, у стандартних темах кольори вже вибрані
+    pub fn chrome_colors(&mut self) {
+        self.recolor = self.pal.is_some();
     }
     fn tf(&self) -> sk::Transform {
         sk::Transform::from_row(self.s, 0.0, 0.0, self.s, self.ox * self.s, self.oy * self.s)
@@ -314,7 +424,7 @@ impl Cv {
         self.clip_px = None;
     }
     pub fn fill_path(&mut self, p: &sk::Path, c: Col) {
-        let c = if self.light { theme_col(c) } else { c };
+        let c = self.shade(c);
         if self.dry || c[3] == 0 {
             return;
         }
@@ -322,7 +432,7 @@ impl Cv {
         self.pm.fill_path(p, &paint(c), sk::FillRule::Winding, t, self.mask.as_ref());
     }
     pub fn stroke_path(&mut self, p: &sk::Path, c: Col, w: f32, round: bool) {
-        let c = if self.light { theme_col(c) } else { c };
+        let c = self.shade(c);
         if self.dry || c[3] == 0 {
             return;
         }
@@ -354,7 +464,7 @@ impl Cv {
         if self.dry {
             return;
         }
-        let (c0, c1) = if self.light { (theme_col(c0), theme_col(c1)) } else { (c0, c1) };
+        let (c0, c1) = (self.shade(c0), self.shade(c1));
         let sh = sk::LinearGradient::new(
             sk::Point::from_xy(0.0, y),
             sk::Point::from_xy(0.0, y + h),
@@ -602,7 +712,7 @@ impl Cv {
         let by = ((self.oy + base) * s).round() as i32;
         let (w, h) = (self.pm.width() as i32, self.pm.height() as i32);
         let (cx0, cy0, cx1, cy1) = self.clip_px.unwrap_or((0, 0, w, h));
-        let col = if self.light { theme_col(t.col) } else { t.col };
+        let col = self.shade(t.col);
         let Cv { pm, fonts, cache, luts, .. } = self;
         if luts.len() > 128 {
             luts.clear(); // кольори з плавною появою не мають накопичуватись

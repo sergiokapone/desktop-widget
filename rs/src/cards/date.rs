@@ -58,7 +58,14 @@ pub fn draw(cv: &mut Cv, w: f32, env: &Env, max: Option<usize>) -> f32 {
     bot_h += extra;
     cv.rect4(0.0, 0.0, w, top_h, [10.0, 10.0, 0.0, 0.0], hex("#F4F7FA"));
     cv.text(&tn, DAYS[weekday_idx(&now)], 0.0, 4.0, w);
-    cv.vgrad(0.0, top_h, w, bot_h, [0.0, 0.0, 10.0, 10.0], hex("#3C97EA"), hex("#1F6BC0"));
+    // власна палітра: замість синього - її акцент, а написи поверх нього - контрастні до акценту
+    let pal = cv.pal;
+    let on = |blue: &str| pal.map_or(hex(blue), |p| p.on_accent());
+    let (g0, g1) = pal.map_or((hex("#3C97EA"), hex("#1F6BC0")), |p| (p.accent, p.accent));
+    cv.vgrad(0.0, top_h, w, bot_h, [0.0, 0.0, 10.0, 10.0], g0, g1);
+    let num_t = num_t.rgb(on("#F2F5F8"));
+    let my_t = my_t.rgb(on("#F2F5F8"));
+    let ev_t = ev_t.rgb(on("#F2F5F8"));
     // поля над цифрами й під місяцем до риски однакові (рахуємо від самих цифр, а не від рядка з його порожнім верхом)
     let line_y = top_h + num_h + cv.line_h(&my_t) + 5.0 + extra;
     let (dt, _) = cv.digits_y(&num_t, top_h - 2.0);
@@ -67,13 +74,13 @@ pub fn draw(cv: &mut Cv, w: f32, env: &Env, max: Option<usize>) -> f32 {
     cv.text(&num_t, &now.day().to_string(), 0.0, top_h - 2.0 + sh, w);
     cv.text(&my_t, &format!("{} {}", month_name(now.month()), now.year()), 0.0, top_h + num_h + sh, w);
     let mut y = line_y;
-    cv.rect(10.0, y, w - 20.0, 1.0, 0.0, hex("#40FFFFFF"));
+    cv.rect(10.0, y, w - 20.0, 1.0, 0.0, { let mut c = on("#FFFFFF"); c[3] = 0x40; c });
     y += 1.0 + 3.0;
     let (ex, ew) = (8.0, w - 16.0);
     if list.is_empty() {
-        cv.text(&T::new(10.0).c("#CFE6FF").op(0.7).center(), "Подій немає", ex, y, ew);
+        cv.text(&T::new(10.0).rgb(on("#CFE6FF")).op(0.7).center(), "Подій немає", ex, y, ew);
     } else {
-        let lbl = T::new(10.0).semi().c("#BFE0FF");
+        let lbl = T::new(10.0).semi().rgb(on("#BFE0FF"));
         for e in list.iter().take(max) {
             let l = day_label(e, &now);
             let head = if l.is_empty() { "• ".to_string() } else { format!("{l} ") };
@@ -83,7 +90,7 @@ pub fn draw(cv: &mut Cv, w: f32, env: &Env, max: Option<usize>) -> f32 {
             y += ev_lh;
         }
         if list.len() > max {
-            cv.text(&T::new(9.0).c("#BFE0FF").op(0.7).right(), &format!("ще {}", list.len() - max), ex, y, ew);
+            cv.text(&T::new(9.0).rgb(on("#BFE0FF")).op(0.7).right(), &format!("ще {}", list.len() - max), ex, y, ew);
         }
     }
     total

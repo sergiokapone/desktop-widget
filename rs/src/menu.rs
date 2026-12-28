@@ -1,6 +1,7 @@
 //! Меню трея та його команди.
 
 use super::*;
+use crate::gfx::{GLASS, THEMES};
 
 impl App {
     pub(crate) fn menu_state(&self) -> shell::MenuState {
@@ -21,7 +22,7 @@ impl App {
             Some(serde_json::Value::String(s)) if s == "removable" || s == "off" => s.clone(),
             _ => "all".to_string(),
         };
-        shell::MenuState { theme: self.env.cfg.s("theme", "auto").to_lowercase(), hover_bar: self.env.cfg.b("hoverBar", true), card_actions: self.env.cfg.b("cardActions", true), no_mouse: self.env.cfg.b("clickThrough", false), details: self.env.cfg.b("cardDetails", true), help: self.env.cfg.b("cardHelp", true), layouts: layouts::list(&self.env.cfg.v), light_sound: self.env.cfg.s("lightSound", "off").to_lowercase(), win_preview: self.env.cfg.s("windowsView", "icons") == "preview", rec_button: cards::rec::button_mode(&self.env.cfg), auto_update: self.env.cfg.b("autoUpdate", false), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led, update: self.upd.as_ref().map(|u| u.0.clone()), far_empty: !self.order.iter().any(|(_, c)| *c as usize >= NCOL - 1) }
+        shell::MenuState { glass: self.env.cfg.i("glassAlpha", 200), theme: self.env.cfg.s("theme", "auto").to_lowercase(), hover_bar: self.env.cfg.b("hoverBar", true), card_actions: self.env.cfg.b("cardActions", true), no_mouse: self.env.cfg.b("clickThrough", false), details: self.env.cfg.b("cardDetails", true), help: self.env.cfg.b("cardHelp", true), layouts: layouts::list(&self.env.cfg.v), light_sound: self.env.cfg.s("lightSound", "off").to_lowercase(), win_preview: self.env.cfg.s("windowsView", "icons") == "preview", rec_button: cards::rec::button_mode(&self.env.cfg), auto_update: self.env.cfg.b("autoUpdate", false), only_shows: false, pos: None, horiz: self.env.horiz, mons: self.mon_menu(), icons: self.env.root.join("icons"), edit: self.edit, locked: self.env.cfg.b("locked", false), mirror: self.env.cfg.b("mirror", false), keys, drives_show: self.env.cfg.s("drivesShow", "all").to_lowercase(), led_mode: led, update: self.upd.as_ref().map(|u| u.0.clone()), far_empty: !self.order.iter().any(|(_, c)| *c as usize >= NCOL - 1) }
     }
 
     /// true - віджет закривається
@@ -83,8 +84,17 @@ impl App {
             ID_AUTOSTART => set_autostart(!autostart_on()),
             ID_OPENCFG => open_path(&self.env.cfg.path),
             ID_HELP => open_path(std::path::Path::new(HELP_URL)),
-            i if (shell::ID_THEME..shell::ID_THEME + 3).contains(&i) => {
-                self.env.cfg.v["theme"] = serde_json::json!(["auto", "dark", "light"][i - shell::ID_THEME]);
+            i if (ID_THEME..ID_THEME + THEMES.len()).contains(&i) => {
+                let name = THEMES[i - ID_THEME].0;
+                self.env.cfg.v["theme"] = serde_json::json!(name);
+                if name == "custom" && self.env.cfg.get("themeColors").is_none() {
+                    // заготовка, щоб було що правити в config.json
+                    self.env.cfg.v["themeColors"] = serde_json::json!({"bg": "#1B1B1D", "text": "#F1EFEA", "accent": "#FFB000"});
+                }
+                self.save();
+            }
+            i if (ID_GLASS..ID_GLASS + GLASS.len()).contains(&i) => {
+                self.env.cfg.v["glassAlpha"] = serde_json::json!(GLASS[i - ID_GLASS].0);
                 self.save();
             }
             ID_ACTIONS => {

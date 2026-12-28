@@ -3,7 +3,27 @@
 use super::*;
 
 impl App {
+    /// Власна палітра, якщо в theme не auto/dark/light
+    pub(crate) fn palette(&self) -> Option<Pal> {
+        let name = self.env.cfg.s("theme", "auto").to_lowercase();
+        if name != "custom" {
+            return Pal::preset(&name);
+        }
+        let mut p = Pal::preset("amber")?;
+        for (key, c) in [("bg", &mut p.bg), ("text", &mut p.text), ("accent", &mut p.accent)] {
+            if let Some(s) = self.env.cfg.get("themeColors").and_then(|v| v.get(key)).and_then(|v| v.as_str()) {
+                *c = hex(s);
+                c[3] = 255;
+            }
+        }
+        Some(p)
+    }
+
+    /// true - накладки беруть кольори світлої теми; для власної палітри вони беруть темні й перефарбовуються
     pub(crate) fn light(&self) -> bool {
+        if self.palette().is_some() {
+            return false;
+        }
         match self.env.cfg.s("theme", "auto").to_lowercase().as_str() {
             "light" => true,
             "dark" => false,
@@ -72,7 +92,7 @@ impl App {
         self.cv.ox = 0.0;
         self.cv.oy = 0.0;
         self.cv.card = idx;
-        self.cv.light = false;
+        self.cv.chrome_colors();
         let hov = self.cv.hov(HELP_HIT);
         let fade = |c: &str| -> Col {
             let mut c = hex(c);
@@ -132,7 +152,7 @@ impl App {
         self.cv.ox = 0.0;
         self.cv.oy = 0.0;
         self.cv.card = usize::MAX;
-        self.cv.light = false;
+        self.cv.chrome_colors();
         self.panel_rc = Some((x, y, bw, bh));
         // рамка картки, до якої належить панель
         self.cv.rect_line(card.0, card.1, card.2, card.3, 10.0, hex(if light { "#991767C2" } else { "#8C7CC4FF" }), 1.5);
@@ -140,7 +160,7 @@ impl App {
             self.cv.rect(x, y, bw, bh, 9.0, hex(if light { "#FAFFFFFF" } else { "#F7101923" }));
             self.cv.rect_line(x, y, bw, bh, 9.0, hex(if light { "#38000000" } else { "#48FFFFFF" }), 1.0);
         }
-        self.cv.light = light && !twin; // картка дати має власні кольори в обох темах
+        self.cv.recolor = (light || self.cv.pal.is_some()) && !twin; // картка дати має власні кольори в усіх темах
         self.cv.ox = x + pad;
         self.cv.oy = if twin { y } else { y + pad - 2.0 };
         match &txt {
@@ -160,7 +180,7 @@ impl App {
                 }
             }
         }
-        self.cv.light = false;
+        self.cv.chrome_colors();
         self.cv.ox = 0.0;
         self.cv.oy = 0.0;
         self.cv.card = 0;
@@ -191,7 +211,7 @@ impl App {
         self.cv.ox = 0.0;
         self.cv.oy = 0.0;
         self.cv.card = idx;
-        self.cv.light = false;
+        self.cv.chrome_colors();
         let peek_new = self.peek.as_ref().map_or(false, |p| p.born.elapsed().as_millis() < 300);
         let (d, r) = (18.0f32, 9.0f32);
         let y = if bottom { py + ph - 5.0 - d } else { py + 5.0 };
@@ -281,7 +301,7 @@ impl App {
         self.cv.ox = 0.0;
         self.cv.oy = 0.0;
         self.cv.card = usize::MAX;
-        self.cv.light = false;
+        self.cv.chrome_colors();
         self.cv.rect(px, py, pw, 26.0, 13.0, hex(if light { "#F5FFFFFF" } else { "#F0101923" }));
         self.cv.rect_line(px, py, pw, 26.0, 13.0, hex(if light { "#30000000" } else { "#40FFFFFF" }), 1.0);
         self.cv.text(&tt, &label, px + 14.0, py + (26.0 - self.cv.line_h(&tt)) / 2.0, lwid + 2.0);

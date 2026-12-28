@@ -572,12 +572,12 @@ impl Card for Windows {
                     cv.image(p, x, y, iw, ih, 4.0);
                     if win.min {
                         // останній знімок згорнутого вікна притемнено; плашка темна в обох темах
-                        let light = std::mem::replace(&mut cv.light, false);
+                        let light = std::mem::replace(&mut cv.recolor, false);
                         cv.rect(x, y, iw, ih, 4.0, hex("#A0101923"));
                         let t = T::new(9.5).center();
                         let th = cv.line_h(&t);
                         cv.text(&t, "згорнуто", 0.0, y + (ih - th) / 2.0, w);
-                        cv.light = light;
+                        cv.recolor = light;
                     }
                 }
                 None => {

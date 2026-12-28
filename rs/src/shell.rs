@@ -436,6 +436,7 @@ pub struct MenuState {
     pub edit: bool,
     pub horiz: bool,
     pub theme: String,
+    pub glass: i64, // glassAlpha
     pub hover_bar: bool,
     pub card_actions: bool,
     pub no_mouse: bool, // кліки проходять крізь віджет
@@ -470,7 +471,8 @@ pub const ID_LIST: usize = 200; // 200 all, 201 removable
 pub const ID_MOVE: usize = 600; // пункт списку віджетів перетягнули в іншу колонку (дані в MOVE_*)
 pub const ID_NEWCOL: usize = 601;
 pub const ID_HDR: usize = 700; // заголовки колонок у списку (неактивні), 700..709
-pub const ID_THEME: usize = 500; // 500 авто, 501 темна, 502 світла
+pub const ID_THEME: usize = 500; // + індекс у gfx::THEMES
+pub const ID_GLASS: usize = 520; // + індекс у gfx::GLASS
 pub const ID_REFRESH: usize = 8;
 pub const ID_UPDATE: usize = 10;
 pub const ID_UPDATE_NOW: usize = 12;
@@ -695,9 +697,19 @@ pub fn popup_menu(hwnd: HWND, st: &MenuState) -> (usize, (i32, i32)) {
         sub(m, ly, "Розташування");
         add(m, ID_EDIT, "Перетягувати картки", st.edit);
         let th = CreatePopupMenu().unwrap();
-        add(th, ID_THEME, "Авто (як у Windows)", st.theme != "dark" && st.theme != "light");
-        add(th, ID_THEME + 1, "Темна", st.theme == "dark");
-        add(th, ID_THEME + 2, "Світла", st.theme == "light");
+        let cur = if crate::gfx::THEMES.iter().any(|t| t.0 == st.theme) { st.theme.as_str() } else { "auto" };
+        for (i, (key, label)) in crate::gfx::THEMES.iter().enumerate() {
+            if i == 3 {
+                sep(th);
+            }
+            add(th, ID_THEME + i, label, cur == *key);
+        }
+        sep(th);
+        let gl = CreatePopupMenu().unwrap();
+        for (i, (v, label)) in crate::gfx::GLASS.iter().enumerate() {
+            add(gl, ID_GLASS + i, label, st.glass == *v);
+        }
+        sub(th, gl, "Прозорість фону");
         sub(m, th, "Тема");
         let hv = CreatePopupMenu().unwrap();
         add(hv, ID_DETAILS, "Подробиці (розклад, графіки)", st.details);
