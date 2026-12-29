@@ -31,7 +31,9 @@ const TSOUND: u16 = 116;
 const LSOUND: u16 = 117;
 const LMIN: u16 = 118;
 const LHOURS: u16 = 119;
+const COORDS: u16 = 120;
 const PLAY: u16 = 30; // PLAY + 0 таймер, PLAY + 1 світло: прослухати
+const FIND_COORDS: u16 = 32; // пошук координат за назвою міста
 /// Готові сигнали; далі в списку йдуть вибраний .wav (якщо є) і «Свій файл…»
 const SOUNDS: [(&str, &str); 3] = [("off", "Вимкнено"), ("beep", "Гудок"), ("voice", "Голос")];
 const PICK: u16 = 20; // PICK + (id - BG): кнопки вибору кольору
@@ -63,6 +65,7 @@ struct State {
     start: Vec<(u16, String)>, // початкові значення всіх полів
     end: Vec<(u16, String)>,   // значення після «Зберегти»
     coords: Option<(f64, f64)>,
+    looked_up_city: Option<String>, // для якого міста вже натискали «Знайти»
     oblast: Option<(String, String)>, // (alertRegion, його область), якщо вписано не область
 }
 
@@ -203,15 +206,51 @@ fn is_list(id: u16) -> bool {
     matches!(id, CALS | RATES | ARXIV | LOSTFILM)
 }
 
+fn fmt_coords(lat: f64, lon: f64) -> String {
+    format!("{lat}, {lon}")
+}
+
+/// Розбирає GPS-координати: «51.050224, 30.855243», «51.050224 30.855243», «51,050224; 30,855243» тощо
+fn parse_coords(s: &str) -> Option<(f64, f64)> {
+    let s = s.trim();
+    let (a, b) = if s.contains(';') {
+        let mut it = s.split(';').map(str::trim).filter(|p| !p.is_empty());
+        let (a, b) = (it.next()?, it.next()?);
+        if it.next().is_some() {
+            return None;
+        }
+        (a.replace(',', "."), b.replace(',', "."))
+    } else if s.matches(',').count() == 1 && s.contains('.') {
+        let (a, b) = s.split_once(',')?;
+        (a.trim().to_string(), b.trim().to_string())
+    } else {
+        let mut it = s.split_whitespace();
+        let (a, b) = (it.next()?, it.next()?);
+        if it.next().is_some() {
+            return None;
+        }
+        (a.trim_end_matches(',').replace(',', "."), b.trim_end_matches(',').replace(',', "."))
+    };
+    let (lat, lon) = (a.parse::<f64>().ok()?, b.parse::<f64>().ok()?);
+    (lat.is_finite() && lon.is_finite() && (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some((lat, lon))
+}
+
 /// Значення всіх полів вікна за конфігом (списки: календарі по рядках, решта через кому)
 fn read(cfg: &Cfg) -> Vec<(u16, String)> {
     let mut v: Vec<(u16, String)> = FIELDS
         .iter()
         .map(|&(id, key, def)| {
-            let s = if is_list(id) { cfg.strs(key).join(if id == CALS { "\r\n" } else { ", " }) } else { cfg.s(key, def) };
+            let s = if is_list(id) {
+                cfg.strs(key).join(if id == CALS { "\r\n" } else { ", " })
+            } else if id == REGION {
+                crate::cards::light::region_label(&cfg.s(key, def))
+            } else {
+                cfg.s(key, def)
+            };
             (id, s)
         })
         .collect();
+    v.push((COORDS, fmt_coords(cfg.f("lat", 50.4501), cfg.f("lon", 30.5234))));
     let theme = cfg.s("theme", "auto").to_lowercase();
     v.push((THEME, THEMES.iter().position(|t| t.0 == theme).unwrap_or(0).to_string()));
     let ga = cfg.i("glassAlpha", 200);
@@ -237,6 +276,8 @@ fn apply(c: &mut Value, start: &[(u16, String)], end: &[(u16, String)], coords: 
         let s = val(end, id).trim();
         c[key] = if let (LMIN, Ok(n)) = (id, s.parse::<u32>()) {
             json!(n)
+        } else if id == REGION {
+            json!(crate::cards::light::region_slug(s))
         } else if is_list(id) {
             let sep: &[char] = if id == CALS { &['\r', '\n'] } else if id == LOSTFILM { &[','] } else { &[',', ' ', ';'] };
             json!(s.split(sep).map(str::trim).filter(|x| !x.is_empty()).map(|x| if id == RATES { x.to_uppercase() } else { x.to_string() }).collect::<Vec<_>>())
@@ -245,9 +286,10 @@ fn apply(c: &mut Value, start: &[(u16, String)], end: &[(u16, String)], coords: 
         };
         any = true;
     }
-    if let Some((lat, lon)) = coords.filter(|_| changed(CITY)) {
+    if let Some((lat, lon)) = coords {
         c["lat"] = json!(lat);
         c["lon"] = json!(lon);
+        any = true;
     }
     let num = |id: u16| val(end, id).parse::<usize>().unwrap_or(0);
     if changed(THEME) {
@@ -270,7 +312,10 @@ fn apply(c: &mut Value, start: &[(u16, String)], end: &[(u16, String)], coords: 
 fn region_of(admin1: &str) -> Option<&'static str> {
     let a = admin1.trim().to_lowercase();
     let a = if a == "місто київ" { "м. київ".to_string() } else { a };
-    crate::cards::alert::REGIONS.iter().copied().find(|r| r.to_lowercase() == a)
+    crate::cards::alert::REGIONS.iter().copied().find(|r| {
+        let rl = r.to_lowercase();
+        rl == a || rl == format!("{a} область")
+    })
 }
 
 struct Place {
@@ -279,22 +324,54 @@ struct Place {
     region: Option<&'static str>,
 }
 
+/// Серед результатів геокодера віддаємо перевагу Україні, інакше беремо перший світовий
+fn pick_result(j: &Value) -> Option<&Value> {
+    let arr = j["results"].as_array()?;
+    arr.iter().find(|r| r["country_code"].as_str() == Some("UA")).or_else(|| arr.first())
+}
+
 fn geocode(city: &str) -> Result<Place, String> {
     let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(10)).build();
     let body = agent
         .get("https://geocoding-api.open-meteo.com/v1/search")
         .query("name", city)
-        .query("count", "1")
+        .query("count", "10")
         .query("language", "uk")
         .call()
         .map_err(|e| format!("Не вдалось перевірити місто: {e}"))?
         .into_string()
         .map_err(|e| e.to_string())?;
     let j: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    let r = &j["results"][0];
+    let r = pick_result(&j).ok_or_else(|| format!("Місто «{city}» не знайдено"))?;
     let (lat, lon) = r["latitude"].as_f64().zip(r["longitude"].as_f64()).ok_or_else(|| format!("Місто «{city}» не знайдено"))?;
     let ua = r["country_code"].as_str() == Some("UA");
     Ok(Place { lat, lon, region: r["admin1"].as_str().filter(|_| ua).and_then(region_of) })
+}
+
+/// Кнопка «Знайти»: підставляє координати за назвою міста (і область тривоги, якщо її не чіпали)
+unsafe fn find_coords(h: HWND) {
+    let city = get_text(h, CITY).trim().to_string();
+    if city.is_empty() {
+        warn(h, "Впишіть назву міста для пошуку координат.");
+        return;
+    }
+    match geocode(&city) {
+        Ok(p) => {
+            set_text(h, COORDS, &fmt_coords(p.lat, p.lon));
+            let alert_start = STATE.lock().ok().and_then(|g| g.as_ref().map(|s| val(&s.start, ALERT).to_string())).unwrap_or_default();
+            if let Some(r) = p.region {
+                if get_text(h, ALERT).trim() == alert_start.trim() {
+                    set_text(h, ALERT, r);
+                }
+            }
+            if let Ok(mut g) = STATE.lock() {
+                if let Some(st) = g.as_mut() {
+                    st.looked_up_city = Some(city);
+                }
+            }
+        }
+        Err(e) => warn(h, &format!("{e}. Координати можна вписати вручну (наприклад: 50.4501, 30.5234).")),
+    }
 }
 
 unsafe fn warn(h: HWND, text: &str) {
@@ -361,12 +438,19 @@ unsafe fn collect(h: HWND) -> bool {
         warn(h, "Колір задається як #RRGGBB, наприклад #1B1B1D.");
         return false;
     }
+    st.coords = None;
+    let coords_raw = val(&st.end, COORDS).trim().to_string();
+    let coords_changed = coords_raw != val(&st.start, COORDS).trim();
     let city = val(&st.end, CITY).trim().to_string();
-    if city != val(&st.start, CITY) && !city.is_empty() {
+    let city_changed = city != val(&st.start, CITY).trim();
+    if coords_raw.is_empty() {
+        if city.is_empty() {
+            warn(h, "Вкажіть координати (наприклад: 50.4501, 30.5234) або впишіть місто й натисніть «Знайти».");
+            return false;
+        }
         match geocode(&city) {
             Ok(p) => {
                 st.coords = Some((p.lat, p.lon));
-                // тривоги йдуть за містом, якщо їхнє поле не чіпали
                 if let (Some(r), true) = (p.region, val(&st.start, ALERT) == val(&st.end, ALERT)) {
                     if let Some(x) = st.end.iter_mut().find(|x| x.0 == ALERT) {
                         x.1 = r.to_string();
@@ -374,8 +458,35 @@ unsafe fn collect(h: HWND) -> bool {
                 }
             }
             Err(e) => {
-                warn(h, &e);
+                warn(h, &format!("{e}. Координати можна вписати вручну (наприклад: 50.4501, 30.5234)."));
                 return false;
+            }
+        }
+    } else if coords_changed {
+        match parse_coords(&coords_raw) {
+            Some(c) => st.coords = Some(c),
+            None => {
+                warn(h, "Координати не розпізнано. Формат: широта, довгота — наприклад: 50.4501, 30.5234.");
+                return false;
+            }
+        }
+    } else if city_changed && !city.is_empty() && st.looked_up_city.as_deref() != Some(city.as_str()) {
+        // назва змінилась, а координати лишились старі: уточнюємо, чи шукати нові, щоб не затирати ручні координати
+        let q = format!("Назву міста змінено, а координати залишились попередні.\nОновити координати за назвою «{city}»?");
+        if MessageBoxW(Some(h), &windows::core::HSTRING::from(q), w!("Desktop Widget"), MB_YESNO | MB_ICONQUESTION) == IDYES {
+            match geocode(&city) {
+                Ok(p) => {
+                    st.coords = Some((p.lat, p.lon));
+                    if let (Some(r), true) = (p.region, val(&st.start, ALERT) == val(&st.end, ALERT)) {
+                        if let Some(x) = st.end.iter_mut().find(|x| x.0 == ALERT) {
+                            x.1 = r.to_string();
+                        }
+                    }
+                }
+                Err(e) => {
+                    warn(h, &format!("{e}. Координати можна вписати вручну (наприклад: 50.4501, 30.5234)."));
+                    return false;
+                }
             }
         }
     }
@@ -405,6 +516,10 @@ unsafe extern "system" fn dlg_proc(h: HWND, m: u32, w: WPARAM, _: LPARAM) -> isi
                     let mut t = crate::shell::wide(it);
                     SendDlgItemMessageW(h, id as i32, CB_ADDSTRING, WPARAM(0), LPARAM(PWSTR(t.as_mut_ptr()).0 as isize));
                 }
+            }
+            for it in crate::cards::light::REGIONS {
+                let mut t = crate::shell::wide(it.1);
+                SendDlgItemMessageW(h, REGION as i32, CB_ADDSTRING, WPARAM(0), LPARAM(PWSTR(t.as_mut_ptr()).0 as isize));
             }
             for it in crate::cards::alert::REGIONS {
                 let mut t = crate::shell::wide(it);
@@ -440,6 +555,9 @@ unsafe extern "system" fn dlg_proc(h: HWND, m: u32, w: WPARAM, _: LPARAM) -> isi
                 1
             } else if id == PLAY || id == PLAY + 1 {
                 play_sound(h, if id == PLAY { TSOUND } else { LSOUND });
+                1
+            } else if id == FIND_COORDS {
+                find_coords(h);
                 1
             } else {
                 let note = (w.0 >> 16) as u32;
@@ -501,8 +619,14 @@ fn template() -> Vec<u32> {
     let edit = tab | WS_BORDER.0 | ES_AUTOHSCROLL as u32;
     let (lx, lw, x, cw) = (8u16, 104u16, 116u16, 196u16);
     let mut y = 8u16;
-    let rows: [(u16, &str, u32); 6] = [
-        (CITY, "Місто (погода, повітря)", edit),
+    d.item(0, [lx, y + 2, lw, 10], 0xFFFF, STATIC, "Координати (lat, lon)");
+    d.item(edit, [x, y, cw, 13], COORDS, EDIT, "");
+    y += 17;
+    d.item(0, [lx, y + 2, lw, 10], 0xFFFF, STATIC, "Місто (підпис на картці)");
+    d.item(edit, [x, y, cw - 40, 13], CITY, EDIT, "");
+    d.item(tab, [x + cw - 36, y, 36, 13], FIND_COORDS, BUTTON, "Знайти");
+    y += 17;
+    let rows: [(u16, &str, u32); 5] = [
         (REGION, "Світло: область", edit),
         (QUEUE, "Світло: черга (5.1)", edit),
         (CHANNEL, "Світло: Telegram-канал", edit),
@@ -511,7 +635,7 @@ fn template() -> Vec<u32> {
     ];
     for (id, label, style) in rows {
         d.item(0, [lx, y + 2, lw, 10], 0xFFFF, STATIC, label);
-        if id == ALERT {
+        if id == ALERT || id == REGION {
             d.item(tab | WS_VSCROLL.0 | (CBS_DROPDOWN | CBS_AUTOHSCROLL) as u32, [x, y, cw, 140], id, COMBO, "");
         } else {
             d.item(style, [x, y, cw, 13], id, EDIT, "");
@@ -608,8 +732,43 @@ mod tests {
     fn geocoder_regions() {
         assert_eq!(region_of("Місто Київ"), Some("м. Київ"));
         assert_eq!(region_of("Львівська Область"), Some("Львівська область"));
+        assert_eq!(region_of("Чернігівська"), Some("Чернігівська область"));
         assert_eq!(region_of("Івано-Франківська область"), Some("Івано-Франківська область"));
         assert_eq!(region_of("Mazovia"), None);
+    }
+
+    #[test]
+    fn light_region_roundtrip() {
+        assert_eq!(crate::cards::light::region_label("kyiv-region"), "Київська область");
+        assert_eq!(crate::cards::light::region_slug("Київська область"), "kyiv-region");
+        assert_eq!(crate::cards::light::region_slug("Чернігівська область"), "chernihiv");
+        assert_eq!(crate::cards::light::region_slug("custom-slug"), "custom-slug");
+    }
+
+    #[test]
+    fn coords_parsing() {
+        assert_eq!(parse_coords("51.050224, 30.855243"), Some((51.050224, 30.855243)));
+        assert_eq!(parse_coords("51.050224,30.855243"), Some((51.050224, 30.855243)));
+        assert_eq!(parse_coords("51.050224 30.855243"), Some((51.050224, 30.855243)));
+        assert_eq!(parse_coords("51,050224; 30,855243"), Some((51.050224, 30.855243)));
+        assert_eq!(parse_coords("51,050224 30,855243"), Some((51.050224, 30.855243)));
+        assert_eq!(parse_coords("-33.8688, 151.2093"), Some((-33.8688, 151.2093)));
+        assert_eq!(parse_coords("95.0, 30.0"), None);
+        assert_eq!(parse_coords("51.050224"), None);
+        assert_eq!(parse_coords("51.05, 30.85, 10"), None);
+    }
+
+    #[test]
+    fn geocoder_prefers_ua() {
+        let j = json!({
+            "results": [
+                { "name": "Berezhok", "country_code": "RU", "latitude": 59.54, "longitude": 39.48 },
+                { "name": "Бережок", "country_code": "UA", "latitude": 49.24, "longitude": 22.84 }
+            ]
+        });
+        assert_eq!(pick_result(&j).and_then(|r| r["country_code"].as_str()), Some("UA"));
+        let abroad = json!({ "results": [{ "name": "London", "country_code": "GB", "latitude": 51.5, "longitude": -0.12 }] });
+        assert_eq!(pick_result(&abroad).and_then(|r| r["country_code"].as_str()), Some("GB"));
     }
 
     #[test]
@@ -624,7 +783,11 @@ mod tests {
                 x.1 = "usd, eur xau".into();
             }
         }
-        assert!(apply(&mut c, &start, &end, Some((1.0, 2.0))));
+        assert!(apply(&mut c, &start, &end, None));
         assert_eq!(c, json!({ "city": "Київ", "rates": ["USD", "EUR", "XAU"], "other": 1 }));
+        // зміна самих координат пише lat/lon без зміни city
+        let mut c2 = cfg.v.clone();
+        assert!(apply(&mut c2, &start, &start, Some((51.050224, 30.855243))));
+        assert_eq!(c2, json!({ "city": "Київ", "rates": ["USD"], "other": 1, "lat": 51.050224, "lon": 30.855243 }));
     }
 }

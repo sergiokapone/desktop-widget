@@ -25,7 +25,7 @@ fn subst(s: &str, env: &Env) -> String {
 
 /// Сайт ДТЕК для регіону з lightRegion (дані Baskerville42); для інших регіонів - загальна сторінка графіків
 fn dtek(env: &Env) -> String {
-    match env.cfg.s("lightRegion", "").as_str() {
+    match crate::cards::light::region_slug(&env.cfg.s("lightRegion", "")).as_str() {
         "kyiv" => "https://www.dtek-kem.com.ua/ua/shutdowns",
         "kyiv-region" => "https://www.dtek-krem.com.ua/ua/shutdowns",
         "dnipro" | "dnipropetrovsk" => "https://www.dtek-dnem.com.ua/ua/shutdowns",

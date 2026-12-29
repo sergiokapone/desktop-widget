@@ -10,6 +10,54 @@ use windows::Win32::System::Power::*;
 /// період пульсування перед відключенням, с
 const PULSE_SEC: f32 = 3.0;
 
+/// Регіони з Baskerville42/outage-data-ua: (slug для config.json/URL, українська назва для налаштувань, коротка назва на картці)
+pub const REGIONS: [(&str, &str, &str); 21] = [
+    ("kyiv", "м. Київ", "Київ"),
+    ("kyiv-region", "Київська область", "Київщина"),
+    ("cherkasy", "Черкаська область", "Черкащина"),
+    ("chernihiv", "Чернігівська область", "Чернігівщина"),
+    ("chernivtsi", "Чернівецька область", "Буковина"),
+    ("dnipro", "Дніпропетровська область", "Дніпро"),
+    ("ivano-frankivsk", "Івано-Франківська область", "Прикарпаття"),
+    ("kharkiv", "Харківська область", "Харківщина"),
+    ("khmelnytskyi", "Хмельницька область", "Хмельниччина"),
+    ("kirovohrad", "Кіровоградська область", "Кіровоградщина"),
+    ("lviv", "Львівська область", "Львівщина"),
+    ("mykolaiv", "Миколаївська область", "Миколаївщина"),
+    ("odesa", "Одеська область", "Одеса"),
+    ("poltava", "Полтавська область", "Полтавщина"),
+    ("rivne", "Рівненська область", "Рівненщина"),
+    ("sumy", "Сумська область", "Сумщина"),
+    ("ternopil", "Тернопільська область", "Тернопільщина"),
+    ("volyn", "Волинська область", "Волинь"),
+    ("zakarpattia", "Закарпатська область", "Закарпаття"),
+    ("zaporizhzhia", "Запорізька область", "Запоріжжя"),
+    ("zhytomyr", "Житомирська область", "Житомирщина"),
+];
+
+pub fn region_label(slug: &str) -> String {
+    let s = slug.trim();
+    REGIONS.iter().find(|r| r.0.eq_ignore_ascii_case(s)).map_or_else(|| s.to_string(), |r| r.1.to_string())
+}
+
+pub fn region_slug(val: &str) -> String {
+    let s = val.trim();
+    let low = s.to_lowercase();
+    REGIONS
+        .iter()
+        .find(|r| r.0.eq_ignore_ascii_case(s) || r.1.to_lowercase() == low || r.2.to_lowercase() == low)
+        .map_or_else(|| s.to_string(), |r| r.0.to_string())
+}
+
+fn region_short(val: &str) -> String {
+    let s = val.trim();
+    let low = s.to_lowercase();
+    REGIONS
+        .iter()
+        .find(|r| r.0.eq_ignore_ascii_case(s) || r.1.to_lowercase() == low || r.2.to_lowercase() == low)
+        .map_or_else(|| s.to_string(), |r| r.2.to_string())
+}
+
 struct View {
     segs: [&'static str; 48],
     idx: usize,
@@ -294,13 +342,7 @@ impl Light {
             }
         };
         let region = env.cfg.s("lightRegion", "");
-        let rn = match region.as_str() {
-            "kyiv-region" => "Київщина".to_string(),
-            "kyiv" => "Київ".to_string(),
-            "dnipro" => "Дніпро".to_string(),
-            "odesa" => "Одеса".to_string(),
-            _ => region.clone(),
-        };
+        let rn = region_short(&region);
         let who = format!("{} · {}", env.cfg.s("lightQueue", ""), rn);
         let real = if !env.cfg.s("lightChannel", "").is_empty() { self.real.clone().filter(|r| r.fresh(now)) } else { None };
         let st_text = |s: &str| match s {
@@ -456,7 +498,7 @@ impl Card for Light {
         }
         if self.next_data.map_or(true, |n| env.now >= n) {
             self.next_data = Some(env.now + Duration::minutes(env.cfg.i("lightMinutes", 30).max(5)));
-            env.fetch("light|data", &format!("https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/{}.json", env.cfg.s("lightRegion", "kyiv-region")), vec![]);
+            env.fetch("light|data", &format!("https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/{}.json", region_slug(&env.cfg.s("lightRegion", "kyiv-region"))), vec![]);
         }
         self.recalc(env);
         if let Some(at) = self.ring.take() {
