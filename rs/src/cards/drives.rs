@@ -5,7 +5,8 @@ use crate::gfx::*;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::time::Instant;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Foundation::*;
@@ -16,6 +17,7 @@ const IOCTL_STORAGE_GET_DEVICE_NUMBER: u32 = 0x002D_1080;
 const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
 const IOCTL_DISK_PERFORMANCE: u32 = 0x0007_0020;
 
+#[derive(Clone)]
 struct Drive {
     root: String,   // "C:\"
     letter: String, // "C:"
@@ -52,10 +54,17 @@ struct Phys {
     at: Instant, // коли прочитано
 }
 
+/// Опитування дисків у фоновому потоці; коли потік завершився, канал закривається
+struct Scan {
+    rx: Receiver<Drive>,
+    got: Vec<Drive>,
+}
+
 #[allow(dead_code)]
 pub struct Drives {
     list: Vec<Drive>,
-    ext_cache: HashMap<String, bool>,
+    scan: Option<Scan>,
+    scanned: bool, // перше опитування вже було
     sig: String,
     rates: HashMap<u32, (f64, f64)>,            // фізичний диск -> читання, запис, байт/с
     prev: HashMap<u32, ((i64, i64), Instant)>, // лічильники байтів
@@ -234,9 +243,49 @@ fn eject(letter: &str) -> String {
     "для цього диска немає безпечного вилучення".into()
 }
 
+/// Усі томи з носієм. У фоновому потоці, бо порожній кардридер відповідає сотні мілісекунд, і віджет на цей час завмирав би;
+/// внутрішні диски - першими, щоб вони не чекали на змінні
+fn scan(only_removable: bool, tx: &Sender<Drive>) {
+    let mask = unsafe { GetLogicalDrives() };
+    for want in [3, 2] {
+        for i in (0..26u32).filter(|i| mask & (1 << i) != 0) {
+            let letter = format!("{}:", (b'A' + i as u8) as char);
+            let root = format!("{letter}\\");
+            let rw = wide(&root);
+            if unsafe { GetDriveTypeW(PCWSTR(rw.as_ptr())) } != want {
+                continue;
+            }
+            let Some(d) = volume(root, letter, &rw, want == 2) else { continue };
+            if (d.removable || !only_removable) && tx.send(d).is_err() {
+                return; // уже почалося нове опитування
+            }
+        }
+    }
+}
+
+/// Один том; None - немає носія або том не читається
+fn volume(root: String, letter: String, rw: &[u16], removable: bool) -> Option<Drive> {
+    let (mut avail, mut total, mut fr) = (0u64, 0u64, 0u64);
+    let mut lab = [0u16; 261];
+    unsafe {
+        GetDiskFreeSpaceExW(PCWSTR(rw.as_ptr()), Some(&mut avail), Some(&mut total), Some(&mut fr)).ok()?;
+        GetVolumeInformationW(PCWSTR(rw.as_ptr()), Some(&mut lab), None, None, None, None).ok()?;
+    }
+    let label = String::from_utf16_lossy(&lab).trim_end_matches('\0').to_string();
+    let (mut devnum, mut ext) = (None, false);
+    if let Some(h) = open_vol(&letter) {
+        devnum = device_number(h);
+        ext = matches!(bus_type(h), 7 | 12 | 13);
+        unsafe {
+            let _ = CloseHandle(h);
+        }
+    }
+    Some(Drive { root, letter, label, free: avail as f64, total: total as f64, removable: removable || ext, devnum })
+}
+
 impl Drives {
     pub fn new() -> Drives {
-        Drives { list: vec![], ext_cache: HashMap::new(), sig: String::new(), rates: HashMap::new(), prev: HashMap::new(), phys: HashMap::new(), shown: Cell::new(false), clock: Instant::now(), mode: "all", max_hz: 3.0, drawn: vec![], ejecting: None }
+        Drives { list: vec![], scan: None, scanned: false, sig: String::new(), rates: HashMap::new(), prev: HashMap::new(), phys: HashMap::new(), shown: Cell::new(false), clock: Instant::now(), mode: "all", max_hz: 3.0, drawn: vec![], ejecting: None }
     }
 
     fn led_mode(env: &Env) -> &'static str {
@@ -252,53 +301,42 @@ impl Drives {
         }
     }
 
+    /// Запустити нове опитування (незавершене старе відкидається). Лише найперше трохи чекаємо, щоб у першому кадрі вже були диски
     fn refresh(&mut self, env: &Env) {
-        let list_mode = env.cfg.s("drivesShow", "all").to_lowercase();
-        let mask = unsafe { GetLogicalDrives() };
-        let mut out = Vec::new();
-        for i in 0..26u32 {
-            if mask & (1 << i) == 0 {
-                continue;
+        let only_removable = env.cfg.s("drivesShow", "all").to_lowercase() == "removable";
+        let (tx, rx) = channel();
+        std::thread::spawn(move || scan(only_removable, &tx));
+        self.scan = Some(Scan { rx, got: vec![] });
+        if !self.scanned {
+            self.scanned = true;
+            self.collect(Duration::from_millis(50));
+            if let Some(s) = &self.scan {
+                let part = s.got.clone(); // повільний пристрій ще не відповів: показуємо решту
+                self.set_list(part);
             }
-            let letter = format!("{}:", (b'A' + i as u8) as char);
-            let root = format!("{letter}\\");
-            let rw = wide(&root);
-            let dt = unsafe { GetDriveTypeW(PCWSTR(rw.as_ptr())) };
-            if dt != 2 && dt != 3 {
-                continue;
-            }
-            let (mut avail, mut total, mut fr) = (0u64, 0u64, 0u64);
-            if unsafe { GetDiskFreeSpaceExW(PCWSTR(rw.as_ptr()), Some(&mut avail), Some(&mut total), Some(&mut fr)) }.is_err() {
-                continue;
-            }
-            let mut lab = [0u16; 261];
-            let ok = unsafe { GetVolumeInformationW(PCWSTR(rw.as_ptr()), Some(&mut lab), None, None, None, None) }.is_ok();
-            if !ok {
-                continue;
-            }
-            let label = String::from_utf16_lossy(&lab).trim_end_matches('\0').to_string();
-            let h = open_vol(&letter);
-            let devnum = h.and_then(device_number);
-            // якщо том не відкрився, нічого не запам'ятовуємо: спитаємо наступного разу
-            let ext = match (self.ext_cache.get(&letter), h) {
-                (Some(e), _) => *e,
-                (None, Some(h)) => *self.ext_cache.entry(letter.clone()).or_insert(matches!(bus_type(h), 7 | 12 | 13)),
-                (None, None) => false,
-            };
-            if let Some(h) = h {
-                unsafe {
-                    let _ = CloseHandle(h);
+        }
+    }
+
+    /// Забрати знайдене фоновим опитуванням, чекаючи не довше wait; список міняється, лише коли воно завершилося
+    fn collect(&mut self, wait: Duration) {
+        let until = Instant::now() + wait;
+        while let Some(s) = &mut self.scan {
+            match s.rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(d) => s.got.push(d),
+                Err(RecvTimeoutError::Timeout) => return,
+                Err(RecvTimeoutError::Disconnected) => {
+                    let all = std::mem::take(&mut s.got);
+                    self.scan = None;
+                    self.set_list(all);
                 }
             }
-            let removable = dt == 2 || ext;
-            if list_mode == "removable" && !removable {
-                continue;
-            }
-            out.push(Drive { root, letter, label, free: avail as f64, total: total as f64, removable, devnum });
         }
-        self.ext_cache.retain(|l, _| mask & (1 << (l.as_bytes()[0] - b'A')) != 0); // під тією ж літерою може з'явитися інший диск
-        self.phys.retain(|n, _| out.iter().any(|d| d.devnum == Some(*n)));
-        self.list = out;
+    }
+
+    fn set_list(&mut self, mut list: Vec<Drive>) {
+        list.sort_by(|a, b| a.letter.cmp(&b.letter));
+        self.phys.retain(|n, _| list.iter().any(|d| d.devnum == Some(*n)));
+        self.list = list;
     }
 
     /// Стан внутрішніх дисків: один раз для кожного нового, а далі - лише поки видно панель подробиць (раз на 5 с)
@@ -447,7 +485,8 @@ impl Card for Drives {
         }
     }
     fn tick(&mut self, env: &mut Env) {
-        if env.tick % 5 == 0 || self.list.is_empty() {
+        self.collect(Duration::ZERO);
+        if self.scan.is_none() && (env.tick % 5 == 0 || self.list.is_empty()) {
             self.refresh(env);
         }
         self.mode = Drives::led_mode(env);
@@ -611,5 +650,35 @@ mod tests {
         assert_eq!(used_of(48.3 * GB, 150.0 * GB), "48 з 150 ГБ");
         assert_eq!(used_of(1300.0 * GB, 1862.0 * GB), "1,3 з 1,8 ТБ");
         assert_eq!(used_of(0.25 * GB, 0.5 * GB), "256 з 512 МБ");
+    }
+
+    #[test]
+    fn slow_reader_does_not_block() {
+        let d = |l: &str| Drive { root: format!("{l}\\"), letter: l.into(), label: String::new(), free: 1.0, total: 4.0, removable: false, devnum: None };
+        let letters = |c: &Drives| c.list.iter().map(|d| d.letter.clone()).collect::<Vec<_>>();
+        let (tx, rx) = channel();
+        let mut c = Drives::new();
+        c.list = vec![d("C:")];
+        c.scan = Some(Scan { rx, got: vec![] });
+        tx.send(d("D:")).unwrap();
+        let t = Instant::now();
+        c.collect(Duration::ZERO); // потік ще чекає на кардридер
+        assert!(t.elapsed().as_millis() < 20);
+        assert_eq!(letters(&c), ["C:"]); // неповний список картку не міняє
+        tx.send(d("C:")).unwrap();
+        drop(tx);
+        c.collect(Duration::ZERO);
+        assert!(c.scan.is_none());
+        assert_eq!(letters(&c), ["C:", "D:"]);
+        assert_eq!(c.list[0].used(), 0.75);
+    }
+
+    #[test]
+    fn scan_finds_system_drive() {
+        let (tx, rx) = channel();
+        scan(false, &tx);
+        drop(tx);
+        let all: Vec<Drive> = rx.iter().collect();
+        assert!(all.iter().any(|d| d.letter == "C:" && d.total > d.free && !d.removable));
     }
 }
