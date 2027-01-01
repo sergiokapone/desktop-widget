@@ -53,6 +53,14 @@ impl Gauges {
     }
 }
 
+/// Дуга 270° із відсотком посередині, 60 x 56 px від (x, y); така сама в подробицях картки дисків
+pub fn ring(cv: &mut Cv, x: f32, y: f32, pct: f32, col: &str) {
+    // доріжка: повна дуга (0,999), значення поверх
+    cv.arc(x + 30.0, y + 30.0, 24.0, 135.0, 270.0 * 0.999, hex("#33FFFFFF"), 6.0);
+    cv.arc(x + 30.0, y + 30.0, 24.0, 135.0, 270.0 * (pct / 100.0).clamp(0.002, 0.999), hex(col), 6.0);
+    cv.text(&T::new(12.0).semi().center(), &format!("{pct:.0}%"), x, y + 19.0, 60.0);
+}
+
 impl Card for Gauges {
     fn key(&self) -> String {
         "gauges".into()
@@ -108,12 +116,8 @@ impl Card for Gauges {
         for (slot, y0, label, pct) in items.iter() {
             let (label, pct) = (label.as_str(), pct);
             let x0 = slot * cw + (cw - 60.0) / 2.0;
-            // доріжка: повна дуга 270° (0,999), значення поверх
-            cv.arc(x0 + 30.0, y0 + 30.0, 24.0, 135.0, 270.0 * 0.999, hex("#33FFFFFF"), 6.0);
-            let frac = (pct / 100.0).clamp(0.002, 0.999);
             let col = if *pct >= 90.0 { "#FF5A4D" } else if *pct >= 70.0 { "#FFB547" } else { "#47C97A" };
-            cv.arc(x0 + 30.0, y0 + 30.0, 24.0, 135.0, 270.0 * frac, hex(col), 6.0);
-            cv.text(&T::new(12.0).semi().center(), &format!("{:.0}%", pct), x0, y0 + 19.0, 60.0);
+            ring(cv, x0, *y0, *pct, col);
             cv.text(&lab, label, slot * cw, y0 + 56.0, cw);
         }
         if let Some(p) = perf {

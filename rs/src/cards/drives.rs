@@ -1,6 +1,8 @@
-// Диски: вільне місце, смужка заповнення, світлодіод активності (частота мигання ~ швидкість), безпечне вилучення
+// Диски: вільне місце, смужка заповнення, світлодіод активності (частота мигання ~ швидкість), безпечне вилучення;
+// при наведенні - дуги з відсотком заповнення й стан внутрішніх дисків (температура, знос, швидкість)
 use crate::card::*;
 use crate::gfx::*;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::time::Instant;
@@ -24,13 +26,41 @@ struct Drive {
     devnum: Option<u32>,
 }
 
+impl Drive {
+    /// Частка зайнятого, 0..1
+    fn used(&self) -> f64 {
+        if self.total > 0.0 { (1.0 - self.free / self.total).clamp(0.0, 1.0) } else { 0.0 }
+    }
+}
+
+/// Журнал стану NVMe (SMART / Health Information)
+#[derive(Clone, Debug, PartialEq)]
+struct Health {
+    alarm: bool,  // сам SSD повідомляє: резерв вичерпано, надійність знижена або лише читання
+    temp: i32,    // °C
+    wear: u8,     // використаний ресурс, % (буває й понад 100)
+    written: f64, // байтів за весь час
+    hours: u64,   // у роботі
+}
+
+/// Внутрішній фізичний диск для панелі при наведенні
+struct Phys {
+    name: String, // модель
+    ssd: bool,
+    temp: Option<i32>,
+    health: Option<Health>,
+    at: Instant, // коли прочитано
+}
+
 #[allow(dead_code)]
 pub struct Drives {
     list: Vec<Drive>,
     ext_cache: HashMap<String, bool>,
     sig: String,
-    rates: HashMap<u32, f64>,              // фізичний диск -> байт/с
-    prev: HashMap<u32, (i64, Instant)>,    // лічильники байтів
+    rates: HashMap<u32, (f64, f64)>,            // фізичний диск -> читання, запис, байт/с
+    prev: HashMap<u32, ((i64, i64), Instant)>, // лічильники байтів
+    phys: HashMap<u32, Phys>,
+    shown: Cell<bool>, // панель подробиць намальовано після останнього tick
     clock: Instant,
     mode: &'static str,
     max_hz: f64,
@@ -61,23 +91,80 @@ fn device_number(h: HANDLE) -> Option<u32> {
     }
 }
 
-fn bus_type(h: HANDLE) -> u32 {
-    let q = [0u8; 12]; // StorageDeviceProperty, PropertyStandardQuery
-    let mut out = vec![0u8; 1024];
-    if ioctl(h, IOCTL_STORAGE_QUERY_PROPERTY, Some(&q), &mut out) {
-        u32::from_le_bytes(out[28..32].try_into().unwrap())
-    } else {
-        0
-    }
+/// Властивість накопичувача (STORAGE_PROPERTY_ID) звичайним запитом; прав адміністратора не треба
+fn property(h: HANDLE, id: u32, len: usize) -> Option<Vec<u8>> {
+    let mut q = [0u8; 12];
+    q[..4].copy_from_slice(&id.to_le_bytes());
+    let mut out = vec![0u8; len];
+    ioctl(h, IOCTL_STORAGE_QUERY_PROPERTY, Some(&q), &mut out).then_some(out)
 }
 
-fn disk_bytes(h: HANDLE) -> Option<i64> {
+fn bus_type(h: HANDLE) -> u32 {
+    property(h, 0, 1024).map_or(0, |d| u32::from_le_bytes(d[28..32].try_into().unwrap())) // StorageDeviceProperty
+}
+
+/// Прочитано й записано, байтів
+fn disk_bytes(h: HANDLE) -> Option<(i64, i64)> {
     let mut b = [0u8; 96];
     if ioctl(h, IOCTL_DISK_PERFORMANCE, None, &mut b) {
-        Some(i64::from_le_bytes(b[0..8].try_into().unwrap()) + i64::from_le_bytes(b[8..16].try_into().unwrap()))
+        Some((i64::from_le_bytes(b[0..8].try_into().unwrap()), i64::from_le_bytes(b[8..16].try_into().unwrap())))
     } else {
         None
     }
+}
+
+/// Виробник і модель з STORAGE_DEVICE_DESCRIPTOR
+fn model(desc: &[u8]) -> String {
+    let part = |o: usize| {
+        let at = u32::from_le_bytes(desc[o..o + 4].try_into().unwrap()) as usize;
+        let b = if at > 0 && at < desc.len() { &desc[at..] } else { &[][..] };
+        let end = b.iter().position(|c| *c == 0).unwrap_or(b.len());
+        String::from_utf8_lossy(&b[..end]).replace('_', " ").trim().to_string()
+    };
+    format!("{} {}", part(12), part(16)).trim().to_string()
+}
+
+/// Розбір журналу 0x02 (NVMe Base Specification, SMART / Health Information)
+fn parse_health(b: &[u8]) -> Option<Health> {
+    if b.len() < 136 {
+        return None;
+    }
+    let n = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    let kelvin = u16::from_le_bytes([b[1], b[2]]) as i32;
+    // один блок лічильника запису - 1000 секторів по 512 байтів
+    (kelvin > 0).then(|| Health { alarm: b[0] & 0b1101 != 0, temp: kelvin - 273, wear: b[5], written: n(48) as f64 * 512000.0, hours: n(128) })
+}
+
+fn nvme_health(h: HANDLE) -> Option<Health> {
+    // STORAGE_PROPERTY_QUERY + STORAGE_PROTOCOL_SPECIFIC_DATA (40 байтів), далі місце під сам журнал (512)
+    let mut q = [0u8; 8 + 40 + 512];
+    for (o, v) in [(0, 50u32), (8, 3), (12, 2), (16, 2), (24, 40), (28, 512)] {
+        // StorageDeviceProtocolSpecificProperty; NVMe, сторінка журналу 0x02, зсув і довжина даних
+        q[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    let mut out = vec![0u8; q.len()];
+    if ioctl(h, IOCTL_STORAGE_QUERY_PROPERTY, Some(&q), &mut out) { parse_health(&out[48..]) } else { None }
+}
+
+/// Температура диска, який не NVMe: перший датчик, якщо драйвер його показує
+fn temperature(h: HANDLE) -> Option<i32> {
+    let d = property(h, 52, 512)?; // StorageDeviceTemperatureProperty
+    let t = i16::from_le_bytes([d[26], d[27]]) as i32;
+    (u16::from_le_bytes([d[12], d[13]]) > 0 && (1..=120).contains(&t)).then_some(t)
+}
+
+fn describe(h: HANDLE) -> Phys {
+    let health = nvme_health(h);
+    let temp = health.as_ref().map(|x| x.temp).or_else(|| temperature(h));
+    let ssd = property(h, 7, 12).map_or(false, |p| p[8] == 0); // StorageDeviceSeekPenaltyProperty: немає часу пошуку - не обертається
+    Phys { name: property(h, 0, 1024).map(|d| model(&d)).unwrap_or_default(), ssd, temp, health, at: Instant::now() }
+}
+
+/// "48 з 150 ГБ": зайнято з усього, як у Провіднику (1 ГБ = 1024³ байтів)
+fn used_of(used: f64, total: f64) -> String {
+    const GB: f64 = 1073741824.0;
+    let (unit, div, dec) = if total >= 1000.0 * GB { ("ТБ", 1024.0 * GB, 1) } else if total >= GB { ("ГБ", GB, 0) } else { ("МБ", GB / 1024.0, 0) };
+    format!("{} з {} {unit}", num(used / div, dec, true), num(total / div, dec, true))
 }
 
 /// Безпечне вилучення: знаходимо вузол пристрою диска з тим самим номером і просимо ОС вилучити найближчого знімного предка
@@ -149,7 +236,7 @@ fn eject(letter: &str) -> String {
 
 impl Drives {
     pub fn new() -> Drives {
-        Drives { list: vec![], ext_cache: HashMap::new(), sig: String::new(), rates: HashMap::new(), prev: HashMap::new(), clock: Instant::now(), mode: "all", max_hz: 3.0, drawn: vec![], ejecting: None }
+        Drives { list: vec![], ext_cache: HashMap::new(), sig: String::new(), rates: HashMap::new(), prev: HashMap::new(), phys: HashMap::new(), shown: Cell::new(false), clock: Instant::now(), mode: "all", max_hz: 3.0, drawn: vec![], ejecting: None }
     }
 
     fn led_mode(env: &Env) -> &'static str {
@@ -210,11 +297,28 @@ impl Drives {
             out.push(Drive { root, letter, label, free: avail as f64, total: total as f64, removable, devnum });
         }
         self.ext_cache.retain(|l, _| mask & (1 << (l.as_bytes()[0] - b'A')) != 0); // під тією ж літерою може з'явитися інший диск
+        self.phys.retain(|n, _| out.iter().any(|d| d.devnum == Some(*n)));
         self.list = out;
     }
 
+    /// Стан внутрішніх дисків: один раз для кожного нового, а далі - лише поки видно панель подробиць (раз на 5 с)
+    fn read_phys(&mut self, shown: bool) {
+        for d in self.list.iter().filter(|d| !d.removable) {
+            let Some(n) = d.devnum else { continue };
+            if self.phys.get(&n).map_or(false, |p| !shown || p.at.elapsed().as_secs() < 5) {
+                continue;
+            }
+            if let Some(h) = open_vol(&d.letter) {
+                self.phys.insert(n, describe(h));
+                unsafe {
+                    let _ = CloseHandle(h);
+                }
+            }
+        }
+    }
+
     fn sample_rates(&mut self) {
-        let mut sums: HashMap<u32, f64> = HashMap::new();
+        let mut sums: HashMap<u32, (f64, f64)> = HashMap::new();
         let now = Instant::now();
         for d in &self.list {
             let Some(n) = d.devnum else { continue };
@@ -225,12 +329,14 @@ impl Drives {
                 }
                 if let Some(b) = b {
                     let key = n * 100 + (d.letter.as_bytes()[0] - b'A') as u32 % 100 + 1000000; // лічильник по тому, потім сума по диску
-                    let rate = match self.prev.get(&key) {
-                        Some((pb, pt)) => ((b - pb).max(0)) as f64 / now.duration_since(*pt).as_secs_f64().max(0.2),
-                        None => 0.0,
-                    };
+                    let sum = sums.entry(n).or_insert((0.0, 0.0));
+                    // давній вимір (комп'ютер спав, панель не відкривали) дав би середнє за весь цей час, а не швидкість зараз
+                    if let Some((pb, pt)) = self.prev.get(&key).filter(|p| now.duration_since(p.1).as_secs() < 5) {
+                        let dt = now.duration_since(*pt).as_secs_f64().max(0.2);
+                        sum.0 += (b.0 - pb.0).max(0) as f64 / dt;
+                        sum.1 += (b.1 - pb.1).max(0) as f64 / dt;
+                    }
                     self.prev.insert(key, (b, now));
-                    *sums.entry(n).or_insert(0.0) += rate;
                 }
             }
         }
@@ -240,7 +346,7 @@ impl Drives {
     fn led_on(&self, d: &Drive, mode: &str, max_hz: f64) -> bool {
         let _ = mode;
         let Some(n) = d.devnum else { return false };
-        let kb = self.rates.get(&n).copied().unwrap_or(0.0) / 1024.0;
+        let kb = self.rates.get(&n).map_or(0.0, |r| r.0 + r.1) / 1024.0;
         if kb < 0.5 {
             return false;
         }
@@ -251,6 +357,79 @@ impl Drives {
     fn show_led(&self, d: &Drive, mode: &str) -> bool {
         mode == "all" || (mode == "removable" && d.removable)
     }
+
+    /// Дуги заповнення, по одній на том: відсоток, літера, зайнято з усього; повертає висоту
+    fn rings(&self, cv: &mut Cv, w: f32) -> f32 {
+        const ROW: f32 = 83.0;
+        let n = self.list.len();
+        let cols = ((w / 70.0) as usize).clamp(1, n.max(1));
+        let cw = (w / cols as f32).min(100.0);
+        if !cv.dry {
+            let lab = T::new(10.0).semi().c("#D5DEE7").center();
+            let small = T::new(9.0).c("#9FB6CC").center();
+            for (k, row) in self.list.chunks(cols).enumerate() {
+                let (x0, y) = ((w - cw * row.len() as f32) / 2.0, k as f32 * ROW);
+                for (i, d) in row.iter().enumerate() {
+                    let x = x0 + i as f32 * cw;
+                    let u = d.used();
+                    super::gauges::ring(cv, x + (cw - 60.0) / 2.0, y, u as f32 * 100.0, lcol(level(u, 0.85, 0.95)).unwrap_or(OK));
+                    cv.text(&lab, &d.letter, x, y + 53.0, cw);
+                    cv.text(&small, &used_of(d.total - d.free, d.total), x, y + 66.0, cw);
+                }
+            }
+        }
+        n.div_ceil(cols) as f32 * ROW
+    }
+
+    /// Внутрішній диск: модель, швидкість, стан; повертає висоту (0 - диск нічого про себе не повідомляє)
+    fn state(&self, cv: &mut Cv, y: f32, w: f32, n: u32, p: &Phys) -> f32 {
+        let st = state_line(p);
+        if st.is_empty() {
+            return 0.0;
+        }
+        if !cv.dry {
+            let gray = "#9FB6CC";
+            let small = T::new(9.0).c(gray).trim();
+            let (rd, wr) = self.rates.get(&n).copied().unwrap_or_default();
+            let mb = |b: f64| num(b / 1048576.0, if b < 104857600.0 { 1 } else { 0 }, true);
+            let speed = format!("читання {} · запис {} МБ/с", mb(rd), mb(wr));
+            let sw = cv.width(&small, &speed);
+            cv.rect(0.0, y + 2.0, w, 1.0, 0.0, hex("#22FFFFFF"));
+            cv.text(&T::new(9.5).semi().c("#D5DEE7").trim(), &p.name, 0.0, y + 6.0, w - sw - 8.0);
+            cv.text(&small.clone().right(), &speed, 0.0, y + 6.5, w);
+            let mut x = 0.0;
+            for (i, (t, c)) in st.iter().enumerate() {
+                if i > 0 {
+                    cv.text(&small, " · ", x, y + 19.0, w);
+                    x += cv.width(&small, " · ");
+                }
+                cv.text(&small.clone().c(c.unwrap_or(gray)), t, x, y + 19.0, (w - x).max(1.0));
+                x += cv.width(&small, t);
+            }
+        }
+        32.0
+    }
+}
+
+/// Рядок стану диска: шматки тексту з кольором (None - звичайний)
+fn state_line(p: &Phys) -> Vec<(String, Option<&'static str>)> {
+    let mut out = vec![];
+    if let Some(t) = p.temp {
+        let (warn, bad) = if p.ssd { (60.0, 70.0) } else { (50.0, 60.0) };
+        out.push((format!("{t} °C"), lcol(level(t as f64, warn, bad))));
+    }
+    if let Some(h) = &p.health {
+        out.push((format!("знос {}%", h.wear), lcol(level(h.wear as f64, 80.0, 95.0))));
+        if h.alarm {
+            out.push(("SSD попереджає про збій".into(), Some(BAD)));
+            return out;
+        }
+        // ресурс SSD виробники рахують у десяткових терабайтах
+        let tb = h.written / 1e12;
+        out.push((if tb >= 1.0 { format!("записано {} ТБ", num(tb, 1, true)) } else { format!("записано {} ГБ", num(tb * 1000.0, 0, false)) }, None));
+        out.push((format!("{} год роботи", group(h.hours as f64)), None));
+    }
+    out
 }
 
 impl Card for Drives {
@@ -258,7 +437,7 @@ impl Card for Drives {
         "drives".into()
     }
     fn warn(&self) -> u8 {
-        let m = self.list.iter().map(|d| if d.total > 0.0 { (1.0 - d.free / d.total).clamp(0.0, 1.0) } else { 0.0 }).fold(0.0, f64::max);
+        let m = self.list.iter().map(Drive::used).fold(0.0, f64::max);
         if m >= 0.97 {
             2
         } else if m >= 0.90 {
@@ -273,8 +452,12 @@ impl Card for Drives {
         }
         self.mode = Drives::led_mode(env);
         self.max_hz = env.cfg.f("ledMaxHz", 3.0);
-        if self.mode != "off" {
+        let shown = self.shown.take();
+        if self.mode != "off" || shown {
             self.sample_rates();
+        }
+        if env.tick > 1 {
+            self.read_phys(shown); // не на першому кадрі: запит стану SSD триває кілька мілісекунд
         }
     }
     fn dirty(&mut self) -> bool {
@@ -302,6 +485,20 @@ impl Card for Drives {
     }
     fn wide(&self, _env: &Env) -> bool {
         false // диски завжди один під одним
+    }
+    /// Те, чого немає на самій картці: відсотки й стан внутрішніх дисків
+    fn details(&self, cv: &mut Cv, w: f32, _env: &Env) -> f32 {
+        self.shown.set(true);
+        if self.list.is_empty() {
+            return 0.0;
+        }
+        let mut y = self.rings(cv, w);
+        let mut ids: Vec<&u32> = self.phys.keys().collect();
+        ids.sort();
+        for n in ids {
+            y += self.state(cv, y, w, *n, &self.phys[n]);
+        }
+        y
     }
     fn content(&mut self, cv: &mut Cv, w_all: f32, env: &Env) -> f32 {
         let w = w_all;
@@ -340,7 +537,7 @@ impl Card for Drives {
             let ox0 = cv.ox;
             cv.ox = ox0 + col as f32 * (w + 10.0);
             let rh = row_h_of(d);
-            let used = if d.total > 0.0 { (1.0 - d.free / d.total).clamp(0.0, 1.0) } else { 0.0 } as f32;
+            let used = d.used() as f32;
             let free_txt = format!("{} ГБ", ((d.free / 1073741824.0) + 0.5).floor() as i64);
             let fw = cv.width(&free_t, &free_txt);
             let mut right = w;
@@ -388,3 +585,31 @@ impl Card for Drives {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nvme_log() {
+        let mut b = [0u8; 512];
+        assert_eq!(parse_health(&b), None); // порожній журнал - не стан
+        b[1..3].copy_from_slice(&308u16.to_le_bytes());
+        b[5] = 7;
+        b[48..56].copy_from_slice(&2_000_000u64.to_le_bytes());
+        b[128..136].copy_from_slice(&8257u64.to_le_bytes());
+        assert_eq!(parse_health(&b), Some(Health { alarm: false, temp: 35, wear: 7, written: 1.024e12, hours: 8257 }));
+        b[0] = 0b10; // лише перегрів: його видно з температури
+        assert!(!parse_health(&b).unwrap().alarm);
+        b[0] = 0b100;
+        assert!(parse_health(&b).unwrap().alarm);
+        assert_eq!(parse_health(&b[..100]), None);
+    }
+
+    #[test]
+    fn labels() {
+        const GB: f64 = 1073741824.0;
+        assert_eq!(used_of(48.3 * GB, 150.0 * GB), "48 з 150 ГБ");
+        assert_eq!(used_of(1300.0 * GB, 1862.0 * GB), "1,3 з 1,8 ТБ");
+        assert_eq!(used_of(0.25 * GB, 0.5 * GB), "256 з 512 МБ");
+    }
+}
